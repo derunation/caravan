@@ -74,6 +74,9 @@
   "com.caravan.journeymap.returning": "Returning",
   "com.caravan.journeymap.night_travel": "Night Traveling",
   "com.caravan.journeymap.bivouac": "Sleeping Rough",
+  "com.caravan.blueprint.old_detected": "Detected an outdated blueprint (%s), attempting to repair it...",
+  "com.caravan.blueprint.fixed": "Blueprint repaired to the latest version (%s).",
+  "com.caravan.blueprint.old_not_fixed": "Could not repair the outdated blueprint automatically; please remove and rebuild this caravan hut.",
   "com.caravan.gui.trades.villager_xp": "%s, %s, %s  %s %s (XP %s/%s)",
   "com.caravan.gui.trades.xp": "XP: %s/%s",
   "com.caravan.gui.trades.unlockable_lv": "Unlocks at Lv %s",
@@ -125,6 +128,7 @@
   "com.caravan.chat.accepted": "[Caravan] Accepted a request from %s: %s x%s",
   "com.caravan.chat.prepared": "[Caravan] The request from %s (%s x%s) will be traded on the next departure.",
   "com.caravan.chat.completed": "[Caravan] The request from %s (%s x%s) has been completed.",
+  "com.caravan.chat.supply_shortage": "Your caravan cannot depart due to missing supplies (%s tents, %s torches, %s food). You can reduce the supplies your caravan carries in the settings (but a long journey without supplies will have negative effects), or gather supplies for them.",
   "com.caravan.trip_summary": "[Caravan %s] Back in the colony. Sold %s items, received %s items, used %s torches, %s food, %s tents; %s villager(s) fell ill from camping without a tent; %s villager(s) are hungry.",
   "com.arxyt.colonypathingedition.core.easycolony.colony.read_mind.state.NO_TARGET": "No Target",
   "com.arxyt.colonypathingedition.core.easycolony.colony.read_mind.state.ATTACKING": "Attacking"

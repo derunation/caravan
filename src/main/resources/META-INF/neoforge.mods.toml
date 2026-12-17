@@ -4,11 +4,11 @@ license = "MIT"
 
 [[mods]]
 modId = "caravan"
-    version = "1.0.5"
+    version = "1.0.6"
 displayName = "Minecolonies Caravans"
 description = '''A MineColonies addon that adds the Caravan Hut, the Caravan Leader/Member/Guard professions and a full caravan trading system:
 record villager trades with the Caravan Marker, prepare goods through the request system, simulate long-distance trips with camping and night travel,
-fulfill colony requests via on-demand trades, and show the caravan on JourneyMap while travelling.'''
+fulfill colony requests via on-demand trades, and show the caravan on JourneyMap and Diorama while travelling.'''
 authors = ["Deepseek-V4-Flash", "Derunation"]
 
 [[mixins]]
@@ -52,3 +52,11 @@ type = "required"
 versionRange = "[1.0.199-1.21.1-snapshot,)"
 ordering = "AFTER"
 side = "BOTH"
+
+# 可选客户端联动：Diorama 地图。未安装时其 @DioramaEntrypoint 类不会被加载。
+[[dependencies.caravan]]
+modId = "diorama"
+type = "optional"
+versionRange = "[0.14.0,)"
+ordering = "AFTER"
+side = "CLIENT"

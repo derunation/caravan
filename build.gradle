@@ -3,7 +3,7 @@ plugins {
     id 'net.neoforged.moddev' version '1.0.23'
 }
 
-version = '1.0.5'
+version = '1.0.6'
 group = 'com.example'
 
 base {
@@ -110,5 +110,11 @@ dependencies {
     def eclipticSeasonsJar = resolveModJar('eclipticseasons-.*neoforge-.*\\.jar')
     if (eclipticSeasonsJar != null) {
         implementation files(eclipticSeasonsJar)
+    }
+    // Diorama（仅编译期 + 运行期可选，客户端）：商队位置显示在 Diorama 地图上。
+    // 未安装 Diorama 时 @DioramaEntrypoint 类不会被扫描/加载，功能自动停用。
+    def dioramaJar = resolveModJar('diorama-.*neoforge-.*\\.jar')
+    if (dioramaJar != null) {
+        compileOnly files(dioramaJar)
     }
 }

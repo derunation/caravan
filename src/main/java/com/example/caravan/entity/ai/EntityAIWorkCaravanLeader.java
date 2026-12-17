@@ -136,6 +136,8 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     private int detectTicks;
     /** 备货总计时（硬上限）：请求系统长期未送达时，强制出发（参考卫兵：请求护甲但不影响工作）。 */
     private int totalPrepareTicks;
+    /** 本轮备货是否已提示过“补给不足无法出发”（每轮行程最多提示一次）。 */
+    private boolean supplyWarningSent;
     /** 上次执行“每日尽力而为检查”的游戏日。 */
     private long lastDailyCheckDay = -1;
     /** 已创建的请求令牌（按物品去重，防止同一物品被反复请求）。 */
@@ -261,8 +263,8 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
 
     private IAIState wander()
     {
-        // 交易 → 不进入备货”时永远不会请求/提取帐篷，只能靠解雇-重新雇佣重置。
-        checkTentAndPrepare();
+        // 无交易时不再检查/请求消耗品（帐篷、火把、食物）。
+        // 只有进入 PREPARE（有需要执行的交易）后才会检查，避免空闲时频繁请求。
         if (hasWorkToDo())
         {
             wanderTarget = null;
@@ -502,6 +504,11 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             return; // 已有打开请求，等待送达。
         }
         tentRequestToken = null;
+        // 请求系统中已有足够的帐篷请求（例如本 AI 记录的 token 失效但请求仍在）时不重复创建。
+        if (countOpenRequests(new ItemStack(com.example.caravan.CaravanMod.CARAVAN_TENT.get())) >= missing)
+        {
+            return;
+        }
         try
         {
             final ItemStack tent = new ItemStack(com.example.caravan.CaravanMod.CARAVAN_TENT.get());
@@ -788,6 +795,11 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             return; // 已有打开请求，等待送达。
         }
         torchRequestToken = null;
+        // 请求系统中已有足够的火把请求时不重复创建。
+        if (countOpenRequests(new ItemStack(Items.TORCH)) >= missing)
+        {
+            return;
+        }
         try
         {
             final ItemStack torch = new ItemStack(Items.TORCH);
@@ -800,6 +812,55 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         catch (final Exception ignored)
         {
             // 请求失败不阻塞备货。
+        }
+    }
+
+    /**
+     * 统计请求系统中（本建筑发起的）已有打开请求里某物品的数量总和。
+     * 用于在创建新请求前判断是否已有足够的同物品请求，避免重复请求。
+     */
+    private int countOpenRequests(final ItemStack sample)
+    {
+        try
+        {
+            int total = 0;
+            for (final IRequest<?> request : building.getOpenRequests(-1))
+            {
+                if (request.getRequest() instanceof com.minecolonies.api.colony.requestsystem.requestable.Stack stack
+                    && stack.matches(sample))
+                {
+                    total += stack.getCount();
+                }
+            }
+            return total;
+        }
+        catch (final Throwable ignored)
+        {
+            return 0;
+        }
+    }
+
+    /**
+     * 备货完成（交易品就绪）但消耗品不足无法出发时，向殖民地玩家发送一次提示。
+     */
+    private void notifySupplyShortage()
+    {
+        try
+        {
+            final int tents = Math.max(0, targetTentCount() - countTentsAvailable());
+            final int torches = Math.max(0, targetTorchStacks() * 64
+                - countTorchesInCaravan() - countInHut(new ItemStack(Items.TORCH)));
+            final int food = Math.max(0, targetFoodStacks() * 64 - countFoodAvailable());
+            final net.minecraft.network.chat.Component message = net.minecraft.network.chat.Component.translatable(
+                "com.caravan.chat.supply_shortage", tents, torches, food);
+            for (final net.minecraft.world.entity.player.Player player : job.getColony().getMessagePlayerEntities())
+            {
+                player.sendSystemMessage(message);
+            }
+        }
+        catch (final Throwable ignored)
+        {
+            // 提示失败不影响备货。
         }
     }
 
@@ -1585,6 +1646,11 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     {
         // （玩家改动选择后，立即增删本行程要执行的订单）。
         resyncTripFromModule();
+        // 新一轮备货（totalPrepareTicks 归零）时重置补给不足提示标记。
+        if (totalPrepareTicks == 0)
+        {
+            supplyWarningSent = false;
+        }
         if (job.getTrip().isEmpty())
         {
             prepareWait = 0;
@@ -1636,6 +1702,12 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         final boolean tradeReady = anyTradeSatisfied();
         if (!tentReady || !foodReady || !torchReady || (!tradeReady && !hardCapReached))
         {
+            // 备货完成（交易品就绪）但因消耗品不足无法出发：提示玩家一次。
+            if (tradeReady && !supplyWarningSent)
+            {
+                supplyWarningSent = true;
+                notifySupplyShortage();
+            }
             updateLeaderStatus(CaravanStatus.WAITING_ITEMS);
             prepareWait = 0;
             wanderNearHut();

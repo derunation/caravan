@@ -74,6 +74,9 @@
   "com.caravan.journeymap.returning": "返回中",
   "com.caravan.journeymap.night_travel": "夜行中",
   "com.caravan.journeymap.bivouac": "露宿中",
+  "com.caravan.blueprint.old_detected": "检测到旧版本蓝图（%s），正在尝试自动修复……",
+  "com.caravan.blueprint.fixed": "已将蓝图修复至最新版本（%s）。",
+  "com.caravan.blueprint.old_not_fixed": "未能自动修复旧版本蓝图，请拆除并重建该商队小屋。",
   "com.caravan.gui.trades.villager_xp": "%s, %s, %s  %s %s（经验 %s/%s）",
   "com.caravan.gui.trades.xp": "经验：%s/%s",
   "com.caravan.gui.trades.unlockable_lv": "%s 级解锁",
@@ -124,8 +127,9 @@
 
   "com.caravan.chat.accepted": "【商队】已接到来自%s的%s×%s请求。",
   "com.caravan.chat.prepared": "【商队】来自%s的%s×%s请求将在下次出发时进行交易。",
-  "com.caravan.chat.completed": "【商队】来自%s的%s×%s请求已完成。"
-  ,"com.caravan.trip_summary": "【商队%s】回到殖民地，共售出 %s 件物品，获得 %s 件物品，消耗 %s 火把，%s 食物，%s 帐篷，%s 人因无帐篷野营而患病，%s 人处于饥饿状态",
+  "com.caravan.chat.completed": "【商队】来自%s的%s×%s请求已完成。",
+  "com.caravan.chat.supply_shortage": "你的商队由于缺少补给（%s帐篷，%s火把，%s食物）无法出发，你可以在设置页面减少商队携带的补给量（但缺乏补给的长途旅行会产生负面效果），也可以为他们筹措补给。",
+  "com.caravan.trip_summary": "【商队%s】回到殖民地，共售出 %s 件物品，获得 %s 件物品，消耗 %s 火把，%s 食物，%s 帐篷，%s 人因无帐篷野营而患病，%s 人处于饥饿状态",
   "com.arxyt.colonypathingedition.core.easycolony.colony.read_mind.state.NO_TARGET": "无目标",
   "com.arxyt.colonypathingedition.core.easycolony.colony.read_mind.state.ATTACKING": "战斗中"
 }

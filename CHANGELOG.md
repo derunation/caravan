@@ -1,5 +1,17 @@
 # 更新日志 / Changelog
 
+## 1.0.6
+
+- 新增拜占庭风格商队小屋，并调整了蓝图的文件结构。对于旧存档，会自动检测并修复存档中已存在的蓝图。
+- 新增 Diorama 地图联动机制，现在在 Diorama 地图上也可以实时看到商队的位置。
+- 优化了补给请求机制，现在不应当出现异常数量的商队补给请求；同时在备货完成但补给不够无法出发时，会发出文字提示。
+
+**English / 英文版**
+
+- Added Byzantine-style caravan huts and reorganised the blueprint file structure. Existing blueprints in old saves are detected and repaired automatically.
+- Added Diorama map integration: the caravan's position can now be seen on the Diorama map in real time.
+- Improved the supply request system so abnormal amounts of supply requests should no longer occur; a chat message is now shown when preparation is complete but the caravan cannot depart due to insufficient supplies.
+
 ## 1.0.5
 
 - **兼容 MineColonies 1.1.1420 的饱食度上限改动**：MineColonies 把市民饱食度上限
