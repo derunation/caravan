@@ -102,12 +102,6 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     private static final int TRADE_WAIT_TICKS = 80;
     /** 自定义状态处理器的 tick 间隔（即“每 20 游戏刻减 10 格”的节拍）。 */
     private static final int STATE_TICK = 20;
-    /** 寻路探针的重复输出间隔（游戏刻）：首次/结果变化立即输出，否则每 5 秒一次。 */
-    private static final int PATH_PROBE_INTERVAL = 100;
-    /** 寻路探针上次输出的阶段/目标/结果键与累计刻数，避免每 tick 刷屏。 */
-    private String pathProbeKey = "";
-    private int pathProbeTicks;
-
     /**
      * 商队领袖自定义状态。
      */
@@ -341,9 +335,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     private IAIState goToHut()
     {
         job.setDisplayPhase(JobCaravanLeader.AwayPhase.RETURNING);
-        final boolean reached = walkToBuilding();
-        probePathState("GOTO_HUT->HUT", building.getPosition(), reached);
-        if (reached)
+        if (walkToBuilding())
         {
             return AIWorkerState.IDLE;
         }
@@ -1676,8 +1668,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
 
         if (!canAccessHutStorage())
         {
-            final boolean reachedHut = walkToBuilding();
-            probePathState("PREPARE->HUT", building.getPosition(), reachedHut);
+            walkToBuilding();
             return CaravanState.PREPARE;
         }
 
@@ -1819,9 +1810,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         if (colony.isCoordInColony(world, target))
         {
             // 目标在殖民地内：不消失，走到工作方块旁完成交易。
-            final boolean reached = walkToUnSafePos(target);
-            probePathState("DEPART->IN_COLONY_TRADE", target, reached);
-            if (!reached)
+            if (!walkToUnSafePos(target))
             {
                 return CaravanState.DEPART;
             }
@@ -1831,9 +1820,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
 
         // 目标在殖民地外：从当前位置朝目标方向走到边界的可站立点。
         final BlockPos border = borderPointTowards(target);
-        final boolean reached = walkToUnSafePos(border);
-        probePathState("DEPART->BORDER(trade=" + target.toShortString() + ")", border, reached);
-        if (!reached)
+        if (!walkToUnSafePos(border))
         {
             return CaravanState.DEPART;
         }
@@ -2862,9 +2849,6 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         revealDelayTicks = 0;
         midTripHutDetour = true;
         building.markDirty();
-        CaravanMod.LOGGER.info(
-            "CaravanPathProbe: mid-trip crossing -> hut detour entry={} appear={} trip={}",
-            entry != null ? entry.toShortString() : "null", appear.toShortString(), job.getTrip().size());
         return CaravanState.RETURN;
     }
 
@@ -3083,9 +3067,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             waitForGuardsIdle();
             return CaravanState.RETURN;
         }
-        final boolean reachedHut = walkToBuilding();
-        probePathState("RETURN->HUT", building.getPosition(), reachedHut);
-        if (!reachedHut)
+        if (!walkToBuilding())
         {
             return CaravanState.RETURN;
         }
@@ -3094,9 +3076,6 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             midTripHutDetour = false;
             if (job.hasPendingTripTrades() && hasAnyCaravanSpace())
             {
-                CaravanMod.LOGGER.info(
-                    "CaravanPathProbe: mid-trip hut detour reached hut; departing again from hut; trip={}",
-                    job.getTrip().size());
                 return CaravanState.DEPART;
             }
             // 没有剩余可执行交易时，继续走正常回收入库流程。
@@ -3242,48 +3221,6 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             }
         }
         return true;
-    }
-
-    /**
-     * 寻路探针：记录阶段、结果、当前位置、目标点、地表高度、领地归属和导航状态。
-     * 首次出现新的阶段/目标/结果立即记录；同一状态每 5 秒记录一次；结果变化也会立即记录。
-     * 仅写日志，不改变寻路行为。
-     */
-    private void probePathState(final String phase, final BlockPos goal, final boolean reached)
-    {
-        if (goal == null)
-        {
-            return;
-        }
-        final String key = phase + "|" + goal.asLong() + "|" + reached;
-        boolean logNow = !key.equals(pathProbeKey);
-        if (logNow)
-        {
-            pathProbeKey = key;
-            pathProbeTicks = 0;
-        }
-        else
-        {
-            pathProbeTicks += STATE_TICK;
-            if (pathProbeTicks >= PATH_PROBE_INTERVAL)
-            {
-                pathProbeTicks = 0;
-                logNow = true;
-            }
-        }
-        if (!logNow)
-        {
-            return;
-        }
-        final BlockPos pos = worker.blockPosition();
-        final int dist = (int) Math.round(Math.sqrt(pos.distSqr(goal)));
-        final int surfaceY = world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, goal.getX(), goal.getZ());
-        CaravanMod.LOGGER.info(
-            "CaravanPathProbe: phase={} reached={} pos={} goal={} goalY={} surfaceY={} dist={} inColony={} navDone={} hasPath={} away={} awayPhase={} trip={}",
-            phase, reached, pos.toShortString(), goal.toShortString(), goal.getY(), surfaceY, dist,
-            job.getColony().isCoordInColony(world, goal), worker.getNavigation().isDone(),
-            worker.getNavigation().getPath() != null,
-            job.isAway(), job.getAwayPhase(), job.getTrip().size());
     }
 
     /**

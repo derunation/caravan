@@ -103,16 +103,13 @@ public class BuildingCaravanLeader extends AbstractBuilding
         {
             super.onRequestedRequestCancelled(manager, request);
         }
-        catch (final Exception ex)
+        catch (final Exception ignored)
         {
             // MineColonies 1.1.1448 的 AbstractBuilding.onRequestedRequestCancelled 会直接对
             // getCitizensByRequest().remove(request.getId()) 的返回值拆箱；商队 M/S 请求的
             // requester 是商队小屋但该映射中没有记录时，remove 返回 null 抛 NPE。
             // 这里不能让异常逃逸：RequestHandler 在 children.forEach 中通知 requester，
             // 异常会中断剩余子请求的取消并跳过 cleanRequestData，留下残留请求链。
-            CaravanMod.LOGGER.warn(
-                "CaravanCleanup: super.onRequestedRequestCancelled failed for request {}; cancellation flow kept alive",
-                String.valueOf(request.getId()), ex);
         }
     }
 

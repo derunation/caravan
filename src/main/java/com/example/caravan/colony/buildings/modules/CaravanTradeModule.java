@@ -1646,7 +1646,6 @@ public class CaravanTradeModule extends AbstractBuildingModule
                 final OnDemandEntry markerDemand = onDemandRequests.values().stream()
                     .filter(entry -> markerToken.equals(entry.tradeMarker()))
                     .findFirst().orElse(null);
-                int cancelledForeign = 0;
                 // M 完成后可能被系统清理（cleanRequestData），若 S 仍挂在 M 下，
                 // S 之后完成时 onChildRequestCancelled 会因父请求（M）已消失而 NPE。
                 for (final IToken<?> child : new ArrayList<>(marker.getChildren()))
@@ -1661,7 +1660,6 @@ public class CaravanTradeModule extends AbstractBuildingModule
                             && !markerDemand.sellableRequests().contains(child))
                         {
                             cancelChainRequest(manager, child);
-                            cancelledForeign++;
                             continue;
                         }
                         if (childRequest != null)
@@ -1674,12 +1672,6 @@ public class CaravanTradeModule extends AbstractBuildingModule
                     {
                         // 子请求可能已清理。
                     }
-                }
-                if (cancelledForeign > 0)
-                {
-                    com.example.caravan.CaravanMod.LOGGER.info(
-                        "CaravanCleanup: completeTradeMarker {} cancelledForeignChildren={}",
-                        String.valueOf(markerToken), cancelledForeign);
                 }
                 // 完成/取消流程会遍历父请求 children，提前移除可避免失效 token 残留。
                 try
@@ -2252,11 +2244,9 @@ public class CaravanTradeModule extends AbstractBuildingModule
                 manager.updateRequestState(token, RequestState.CANCELLED);
             }
         }
-        catch (final Exception ex)
+        catch (final Exception ignored)
         {
-            // 不再完全吞掉取消链路的异常：记录令牌，便于确认清理是否失败。
-            com.example.caravan.CaravanMod.LOGGER.warn(
-                "CaravanCleanup: cancelChainRequest failed token={}", String.valueOf(token), ex);
+            // 令牌可能已失效。
         }
     }
 
@@ -2377,7 +2367,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
         if (orphanScanTicks >= ORPHAN_SCAN_INTERVAL)
         {
             orphanScanTicks = 0;
-            cleanupOrphanedCraftingRequests(colony.getRequestManager(), "PERIODIC");
+            cleanupOrphanedCraftingRequests(colony.getRequestManager());
         }
         scanCraftingTakeOvers(colony.getRequestManager());
         if (!takeOverCooldowns.isEmpty())
@@ -2967,11 +2957,8 @@ public class CaravanTradeModule extends AbstractBuildingModule
                                 cancelChainRequest(manager, child);
                                 cancelledFromMain++;
                             }
-                            catch (final Exception ex)
+                            catch (final Exception ignored)
                             {
-                                com.example.caravan.CaravanMod.LOGGER.warn(
-                                    "CaravanCleanup: cleaning main child failed main={} child={}",
-                                    String.valueOf(tracked.getKey()), String.valueOf(child), ex);
                             }
                         }
                     }
@@ -3028,16 +3015,9 @@ public class CaravanTradeModule extends AbstractBuildingModule
                     cancelledFromMain++;
                 }
             }
-            if (cancelledFromMain + cancelledFromMarker + removedStaleTokens > 0)
-            {
-                com.example.caravan.CaravanMod.LOGGER.info(
-                    "CaravanCleanup: foreignChildren cleaned trackedOnDemand={} checkedChildren={} cancelledFromMain={} cancelledFromMarker={} removedStaleTokens={}",
-                    onDemandRequests.size(), checkedChildren, cancelledFromMain, cancelledFromMarker, removedStaleTokens);
-            }
         }
-        catch (final Exception ex)
+        catch (final Exception ignored)
         {
-            com.example.caravan.CaravanMod.LOGGER.warn("CaravanCleanup: cleanForeignChildren failed", ex);
         }
     }
 
@@ -3118,18 +3098,9 @@ public class CaravanTradeModule extends AbstractBuildingModule
                     }
                 }
             }
-            if (cancelledForeign > 0 || removedStale > 0)
-            {
-                com.example.caravan.CaravanMod.LOGGER.info(
-                    "CaravanCleanup: marker fallback cleaned scannedMarkers={} cancelledForeign={} removedStaleTokens={} trackedOnDemand={}",
-                    scannedMarkers, cancelledForeign, removedStale, onDemandRequests.size());
-            }
         }
-        catch (final Exception ex)
+        catch (final Exception ignored)
         {
-            com.example.caravan.CaravanMod.LOGGER.warn(
-                "CaravanCleanup: marker fallback scan failed scannedMarkers={} cancelledForeign={} removedStale={}",
-                scannedMarkers, cancelledForeign, removedStale, ex);
         }
         return cancelledForeign;
     }
@@ -3148,16 +3119,12 @@ public class CaravanTradeModule extends AbstractBuildingModule
             {
                 return;
             }
-            com.example.caravan.CaravanMod.LOGGER.info(
-                "CaravanCleanup: trip returned; running cleanup onDemand={} released={} completed={}",
-                onDemandRequests.size(), releasedRequests.size(), completedNotified.size());
             cleanForeignChildren(manager);
             cleanForeignChildrenOfCaravanMarkers(manager);
-            cleanupOrphanedCraftingRequests(manager, "TRIP_RETURN");
+            cleanupOrphanedCraftingRequests(manager);
         }
-        catch (final Exception ex)
+        catch (final Exception ignored)
         {
-            com.example.caravan.CaravanMod.LOGGER.warn("CaravanCleanup: cleanupAfterTripReturn failed", ex);
         }
     }
 
@@ -3171,22 +3138,18 @@ public class CaravanTradeModule extends AbstractBuildingModule
      * </ul>
      * 命中后通过 cancelChainRequest 级联取消整条制作链。
      */
-    public int cleanupOrphanedCraftingRequests(final IRequestManager manager, final String reason)
+    public void cleanupOrphanedCraftingRequests(final IRequestManager manager)
     {
-        int scanned = 0;
-        int cancelled = 0;
         try
         {
             if (!(manager instanceof IStandardRequestManager standard) || getBuilding() == null)
             {
-                return 0;
+                return;
             }
             final BlockPos hutPos = getBuilding().getPosition();
-            int totalRequests = 0;
             final var identities = standard.getRequestIdentitiesDataStore().getIdentities();
             for (final IRequest<?> request : new ArrayList<>(identities.values()))
             {
-                totalRequests++;
                 if (request == null || request.getRequester() == null)
                 {
                     continue;
@@ -3216,27 +3179,12 @@ public class CaravanTradeModule extends AbstractBuildingModule
                 {
                     continue;
                 }
-                scanned++;
-                final String requestClass = request.getRequest().getClass().getSimpleName();
-                final String requesterClass = request.getRequester().getClass().getSimpleName();
-                final RequestState beforeState = state;
                 cancelChainRequest(manager, request.getId());
-                cancelled++;
-                com.example.caravan.CaravanMod.LOGGER.info(
-                    "CaravanCleanup: orphan crafting request cancelled reason={} token={} state={} requestClass={} requesterClass={} parentTokenPresent={}",
-                    reason, String.valueOf(request.getId()), beforeState, requestClass, requesterClass, parentToken != null);
             }
-            com.example.caravan.CaravanMod.LOGGER.info(
-                "CaravanCleanup: orphan scan reason={} totalRequests={} candidates={} cancelled={} onDemand={}",
-                reason, totalRequests, scanned, cancelled, onDemandRequests.size());
         }
-        catch (final Exception ex)
+        catch (final Exception ignored)
         {
-            com.example.caravan.CaravanMod.LOGGER.warn(
-                "CaravanCleanup: orphan scan failed reason={} scanned={} cancelled={}",
-                reason, scanned, cancelled, ex);
         }
-        return cancelled;
     }
 
     /** 请求是否由商队小屋自己创建（否则按非商队/工匠请求处理）。 */
