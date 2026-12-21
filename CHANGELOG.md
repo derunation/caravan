@@ -1,5 +1,13 @@
 # 更新日志 / Changelog
 
+## 1.0.7
+
+- 修复了一个致命bug，可能导致商队寻路时卡死（尤其是在大规模殖民地中）。
+
+**English / 英文版**
+
+- Fixed a critical bug that could cause caravans to get stuck while pathfinding (especially in large colonies).
+
 ## 1.0.6
 
 - 新增拜占庭风格商队小屋，并调整了蓝图的文件结构。对于旧存档，会自动检测并修复存档中已存在的蓝图。
