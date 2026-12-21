@@ -65,7 +65,10 @@ dependencies {
 
     // MineColonies 1.21.1 is not published on a public Maven, so the local
     // distribution jar (in the sibling "参考" reference folder) is used for compilation.
-    implementation files(rootProject.file('../参考/minecolonies-1.1.1285-1.21.1.jar'))
+    def localMinecolonies = resolveModJar('minecolonies-1\\.1\\..*-1\\.21\\.1\\.jar')
+    if (localMinecolonies != null) {
+        implementation files(localMinecolonies)
+    }
 
     // Structurize / BlockUI come from the LDT Team Maven.
     // JEI is excluded: the LDT Maven only hosts an old JEI build, and MineColonies
@@ -75,22 +78,35 @@ dependencies {
     // absolute path inside one machine's game instance. NOTE: the declared runtime
     // floor in neoforge.mods.toml is [1.0.810-1.21.1-snapshot,) - compiling against a
     // newer Structurize is fine because this mod references no structurize classes.
+    def localStructurize = resolveModJar('structurize-.*\\.jar')
     def referenceStructurize = rootProject.file('../参考/structurize-1.0.832-1.21.1.jar')
-    if (referenceStructurize.exists()) {
+    if (localStructurize != null) {
+        implementation files(localStructurize)
+    } else if (referenceStructurize.exists()) {
         implementation files(referenceStructurize)
     } else {
         implementation("com.ldtteam:structurize:1.21.1-1.0.746-beta") {
             exclude group: 'mezz.jei'
         }
     }
-    implementation("com.ldtteam:blockui:1.21.1-1.0.182-beta") {
-        exclude group: 'mezz.jei'
+    def localBlockui = resolveModJar('blockui-.*\\.jar')
+    if (localBlockui != null) {
+        implementation files(localBlockui)
+    } else {
+        implementation("com.ldtteam:blockui:1.21.1-1.0.182-beta") {
+            exclude group: 'mezz.jei'
+        }
     }
     // domum_ornamentum is a runtime-scoped dependency of structurize, but the
     // colony building tile entity hierarchy references its classes, so it must
     // also be on the compile classpath.
-    implementation("com.ldtteam:domum-ornamentum:1.21.1-1.0.200-BETA") {
-        exclude group: 'mezz.jei'
+    def localDomum = resolveModJar('domum-ornamentum-.*\\.jar')
+    if (localDomum != null) {
+        implementation files(localDomum)
+    } else {
+        implementation("com.ldtteam:domum-ornamentum:1.21.1-1.0.200-BETA") {
+            exclude group: 'mezz.jei'
+        }
     }
     // Waystones（仅编译期 + 运行期可选）：交易列表页面把目标位置 100 格内的
     // Waystone 名称作为“距离”显示；未安装 Waystones 时自动降级为距离数字。
