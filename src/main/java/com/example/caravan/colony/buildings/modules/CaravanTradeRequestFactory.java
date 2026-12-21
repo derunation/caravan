@@ -7,9 +7,8 @@ import com.minecolonies.api.colony.requestsystem.request.RequestState;
 import com.minecolonies.api.colony.requestsystem.requester.IRequester;
 import com.minecolonies.api.colony.requestsystem.token.IToken;
 import com.minecolonies.core.colony.requestsystem.requests.StandardRequestFactories;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.item.ItemStack;
 
 /**
@@ -52,15 +51,14 @@ public class CaravanTradeRequestFactory implements IRequestFactory<CaravanTradeR
 
     @Override
     public CompoundTag serialize(
-        final HolderLookup.Provider provider,
         final IFactoryController controller,
         final CaravanTradeRequest request)
     {
-        return StandardRequestFactories.serializeToNBT(provider, controller, request,
-            (lookup, factory, requestable) ->
+        return StandardRequestFactories.serializeToNBT(controller, request,
+            (factory, requestable) ->
             {
                 final CompoundTag tag = new CompoundTag();
-                tag.put(NBT_RESULT, requestable.getResult().saveOptional(lookup));
+                tag.put(NBT_RESULT, requestable.getResult().save(new CompoundTag()));
                 tag.putInt(NBT_COUNT, requestable.getCount());
                 return tag;
             });
@@ -68,13 +66,12 @@ public class CaravanTradeRequestFactory implements IRequestFactory<CaravanTradeR
 
     @Override
     public CaravanTradeRequest deserialize(
-        final HolderLookup.Provider provider,
         final IFactoryController controller,
         final CompoundTag tag)
     {
-        return StandardRequestFactories.deserializeFromNBT(provider, controller, tag,
-            (lookup, factory, nbt) -> new CaravanTradeRequestable(
-                ItemStack.parseOptional(lookup, nbt.getCompound(NBT_RESULT)),
+        return StandardRequestFactories.deserializeFromNBT(controller, tag,
+            (factory, nbt) -> new CaravanTradeRequestable(
+                ItemStack.of(nbt.getCompound(NBT_RESULT)),
                 nbt.getInt(NBT_COUNT)),
             (requestable, token, requester, state) ->
                 new CaravanTradeRequest(requester, token, state, requestable));
@@ -84,12 +81,12 @@ public class CaravanTradeRequestFactory implements IRequestFactory<CaravanTradeR
     public void serialize(
         final IFactoryController controller,
         final CaravanTradeRequest request,
-        final RegistryFriendlyByteBuf buffer)
+        final FriendlyByteBuf buffer)
     {
-        StandardRequestFactories.serializeToRegistryFriendlyByteBuf(controller, request, buffer,
+        StandardRequestFactories.serializeToFriendlyByteBuf(controller, request, buffer,
             (factory, buf, requestable) ->
             {
-                ItemStack.OPTIONAL_STREAM_CODEC.encode(buf, requestable.getResult());
+                buf.writeItem(requestable.getResult());
                 buf.writeVarInt(requestable.getCount());
             });
     }
@@ -97,11 +94,11 @@ public class CaravanTradeRequestFactory implements IRequestFactory<CaravanTradeR
     @Override
     public CaravanTradeRequest deserialize(
         final IFactoryController controller,
-        final RegistryFriendlyByteBuf buffer)
+        final FriendlyByteBuf buffer)
     {
-        return StandardRequestFactories.deserializeFromRegistryFriendlyByteBuf(controller, buffer,
+        return StandardRequestFactories.deserializeFromFriendlyByteBuf(controller, buffer,
             (factory, buf) -> new CaravanTradeRequestable(
-                ItemStack.OPTIONAL_STREAM_CODEC.decode(buf),
+                buf.readItem(),
                 buf.readVarInt()),
             (requestable, token, requester, state) ->
                 new CaravanTradeRequest(requester, token, state, requestable));

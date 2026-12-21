@@ -1,16 +1,15 @@
 package com.example.caravan.config;
 
 import com.example.caravan.CaravanMod;
-import net.neoforged.fml.ModContainer;
-import net.neoforged.fml.config.ModConfig;
-import net.neoforged.neoforge.common.ModConfigSpec;
+import net.minecraftforge.common.ForgeConfigSpec;
+import net.minecraftforge.fml.ModLoadingContext;
+import net.minecraftforge.fml.config.ModConfig;
 
 /**
- * 本模组的设置项（NeoForge 配置体系，可在游戏内用 Configured 模组修改）。
+ * 本模组的设置项（Forge 配置体系，可在游戏内用 Configured 模组修改）。
  *
- * <p>与 MineColonies 本体一致，使用 {@link ModConfigSpec} 声明设置项，
- * 配置文件落在 {@code config/caravan-server.toml}。因为 Configured 读取的就是
- * 标准 NeoForge 配置，所以无需为本模组做任何适配即可在游戏内编辑。</p>
+ * <p>与 MineColonies 本体一致，使用 {@link ForgeConfigSpec} 声明设置项，
+ * 配置文件落在 {@code config/caravan-server.toml}。</p>
  *
  * <p>类型选 {@link ModConfig.Type#SERVER}：交易上限属于玩法规则，必须由服务端
  * 裁定。SERVER 配置在多人服务器上会由服务端同步给客户端，因此客户端界面显示的
@@ -18,7 +17,7 @@ import net.neoforged.neoforge.common.ModConfigSpec;
  */
 public final class CaravanConfig
 {
-    private static final ModConfigSpec.Builder BUILDER = new ModConfigSpec.Builder();
+    private static final ForgeConfigSpec.Builder BUILDER = new ForgeConfigSpec.Builder();
 
     /**
      * 服务端设置：每级小屋可启用的交易数量。
@@ -33,16 +32,16 @@ public final class CaravanConfig
             + " 0 means unlimited.",
         "每级小屋可启用的交易数量。单个小屋的上限 = 该数值 × 小屋等级。0 表示无限制。");
 
-    public static final ModConfigSpec SPEC = BUILDER.build();
+    public static final ForgeConfigSpec SPEC = BUILDER.build();
 
     private CaravanConfig()
     {
     }
 
     /** 在模组构造阶段注册配置。 */
-    public static void register(final ModContainer container)
+    public static void register()
     {
-        container.registerConfig(ModConfig.Type.SERVER, SPEC);
+        ModLoadingContext.get().registerConfig(ModConfig.Type.SERVER, SPEC);
     }
 
     /**
@@ -71,7 +70,7 @@ public final class CaravanConfig
     /** 单个整数设置项：定义 + 读取，读取失败时回退默认值。 */
     public static final class IntSetting
     {
-        private final ModConfigSpec.IntValue value;
+        private final ForgeConfigSpec.IntValue value;
         private final int defaultValue;
 
         private IntSetting(final String key, final int defaultValue, final int min, final int max,

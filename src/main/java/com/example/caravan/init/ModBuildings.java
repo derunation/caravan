@@ -22,7 +22,6 @@ import com.minecolonies.core.colony.buildings.moduleviews.WorkerBuildingModuleVi
 import com.minecolonies.core.colony.buildings.modules.BuildingModules;
 import com.minecolonies.core.colony.buildings.modules.WorkerBuildingModule;
 import net.minecraft.resources.ResourceLocation;
-import net.neoforged.neoforge.registries.RegisterEvent;
 
 /**
  * Registers the caravan hut building into MineColonies' BUILDINGS registry.
@@ -33,26 +32,23 @@ import net.neoforged.neoforge.registries.RegisterEvent;
  */
 public final class ModBuildings
 {
-    /** Filled during {@link #registerBuildings(RegisterEvent)}. */
+    /** Filled during {@link #registerBuildings()}. */
     public static BuildingEntry caravanLeader;
 
     private ModBuildings()
     {
     }
 
-    public static void registerBuildings(final RegisterEvent event)
+    public static void registerBuildings()
     {
-        if (!event.getRegistryKey().equals(CommonMinecoloniesAPIImpl.BUILDINGS))
+        CaravanMod.BUILDINGS.register("caravanleader", () ->
         {
-            return;
-        }
-
-        final BuildingEntry entry = new BuildingEntry.Builder()
+            final BuildingEntry entry = new BuildingEntry.Builder()
             .setBuildingBlock(CaravanMod.BLOCK_HUT_CARAVAN_LEADER.get())
             .setBuildingProducer(BuildingCaravanLeader::new)
             // 自定义建筑视图：主窗口拦截【召回工人】按钮（领袖消失时只提示不召回）。
             .setBuildingViewProducer(() -> CaravanBuildingView::new)
-            .setRegistryName(ResourceLocation.fromNamespaceAndPath(CaravanMod.MODID, "caravanleader"))
+            .setRegistryName(new ResourceLocation(CaravanMod.MODID, "caravanleader"))
             .addBuildingModuleProducer(new BuildingEntry.ModuleProducer<>("caravanLeaderWork",
                 () -> new WorkerBuildingModule(CaravanMod.JOB_CARAVAN_LEADER, Skill.Agility, Skill.Intelligence, false, building -> 1),
                 () -> WorkerBuildingModuleView::new))
@@ -88,9 +84,9 @@ public final class ModBuildings
             // 注意：模块注册顺序决定标签页顺序——最低存量排在建筑统计之前。
             .addBuildingModuleProducer(BuildingModules.MIN_STOCK)
             .addBuildingModuleProducer(BuildingModules.STATS_MODULE)
-            .createBuildingEntry();
-
-        caravanLeader = entry;
-        event.register(CommonMinecoloniesAPIImpl.BUILDINGS, helper -> helper.register(entry.getRegistryName(), entry));
+                .createBuildingEntry();
+            caravanLeader = entry;
+            return entry;
+        });
     }
 }

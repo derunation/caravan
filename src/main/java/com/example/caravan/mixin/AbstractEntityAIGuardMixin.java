@@ -40,13 +40,13 @@ public abstract class AbstractEntityAIGuardMixin
         throw new AbstractMethodError();
     }
 
-    @Shadow
+    @Shadow(remap = false)
     private IAIState guard()
     {
         throw new AbstractMethodError();
     }
 
-    @Shadow
+    @Shadow(remap = false)
     private IAIState follow()
     {
         throw new AbstractMethodError();

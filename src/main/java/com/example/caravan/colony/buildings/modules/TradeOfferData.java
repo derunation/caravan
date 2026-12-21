@@ -1,8 +1,7 @@
 package com.example.caravan.colony.buildings.modules;
 
-import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.ArrayList;
@@ -34,42 +33,42 @@ public record TradeOfferData(ItemStack costA, ItemStack costB, ItemStack result,
         return list;
     }
 
-    public CompoundTag save(final HolderLookup.Provider provider)
+    public CompoundTag save()
     {
         final CompoundTag tag = new CompoundTag();
-        tag.put(TAG_COST_A, costA.saveOptional(provider));
-        tag.put(TAG_COST_B, costB.saveOptional(provider));
-        tag.put(TAG_RESULT, result.saveOptional(provider));
+        tag.put(TAG_COST_A, costA.save(new CompoundTag()));
+        tag.put(TAG_COST_B, costB.save(new CompoundTag()));
+        tag.put(TAG_RESULT, result.save(new CompoundTag()));
         tag.putInt(TAG_MAX_USES, maxUses);
         tag.putInt(TAG_XP, xp);
         return tag;
     }
 
-    public static TradeOfferData load(final HolderLookup.Provider provider, final CompoundTag tag)
+    public static TradeOfferData load(final CompoundTag tag)
     {
         return new TradeOfferData(
-            ItemStack.parseOptional(provider, tag.getCompound(TAG_COST_A)),
-            ItemStack.parseOptional(provider, tag.getCompound(TAG_COST_B)),
-            ItemStack.parseOptional(provider, tag.getCompound(TAG_RESULT)),
+            ItemStack.of(tag.getCompound(TAG_COST_A)),
+            ItemStack.of(tag.getCompound(TAG_COST_B)),
+            ItemStack.of(tag.getCompound(TAG_RESULT)),
             tag.getInt(TAG_MAX_USES),
             tag.getInt(TAG_XP));
     }
 
-    public void toBuffer(final RegistryFriendlyByteBuf buffer)
+    public void toBuffer(final FriendlyByteBuf buffer)
     {
-        ItemStack.OPTIONAL_STREAM_CODEC.encode(buffer, costA);
-        ItemStack.OPTIONAL_STREAM_CODEC.encode(buffer, costB);
-        ItemStack.OPTIONAL_STREAM_CODEC.encode(buffer, result);
+        buffer.writeItem(costA);
+        buffer.writeItem(costB);
+        buffer.writeItem(result);
         buffer.writeVarInt(maxUses);
         buffer.writeVarInt(xp);
     }
 
-    public static TradeOfferData fromBuffer(final RegistryFriendlyByteBuf buffer)
+    public static TradeOfferData fromBuffer(final FriendlyByteBuf buffer)
     {
         return new TradeOfferData(
-            ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer),
-            ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer),
-            ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer),
+            buffer.readItem(),
+            buffer.readItem(),
+            buffer.readItem(),
             buffer.readVarInt(),
             buffer.readVarInt());
     }

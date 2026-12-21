@@ -17,7 +17,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.Tag;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
@@ -72,39 +72,39 @@ public class JobCaravanLeader extends AbstractJob<EntityAIWorkCaravanLeader, Job
         private static final String TAG_TRADE = "trade";
         private static final String TAG_STATUS = "status";
 
-        public CompoundTag save(final HolderLookup.Provider provider)
+        public CompoundTag save()
         {
             final CompoundTag tag = new CompoundTag();
             tag.putUUID(TAG_VILLAGER, villagerId);
             tag.putInt(TAG_INDEX, offerIndex);
-            tag.put(TAG_TRADE, TradeRecord.CODEC.encodeStart(NbtOps.INSTANCE, trade).getOrThrow());
+            tag.put(TAG_TRADE, trade.save());
             tag.putInt(TAG_STATUS, status.ordinal());
             return tag;
         }
 
-        public static TripTrade load(final HolderLookup.Provider provider, final CompoundTag tag)
+        public static TripTrade load(final CompoundTag tag)
         {
             return new TripTrade(
                 tag.getUUID(TAG_VILLAGER),
                 tag.getInt(TAG_INDEX),
-                TradeRecord.CODEC.parse(NbtOps.INSTANCE, tag.get(TAG_TRADE)).result().orElse(null),
+                tag.contains(TAG_TRADE, Tag.TAG_COMPOUND) ? TradeRecord.load(tag.getCompound(TAG_TRADE)) : null,
                 statusFromOrdinal(tag.getInt(TAG_STATUS)));
         }
 
-        public void toBuffer(final RegistryFriendlyByteBuf buffer)
+        public void toBuffer(final FriendlyByteBuf buffer)
         {
             buffer.writeUUID(villagerId);
             buffer.writeVarInt(offerIndex);
-            TradeRecord.STREAM_CODEC.encode(buffer, trade);
+            trade.writeToBuffer(buffer);
             buffer.writeVarInt(status.ordinal());
         }
 
-        public static TripTrade fromBuffer(final RegistryFriendlyByteBuf buffer)
+        public static TripTrade fromBuffer(final FriendlyByteBuf buffer)
         {
             return new TripTrade(
                 buffer.readUUID(),
                 buffer.readVarInt(),
-                TradeRecord.STREAM_CODEC.decode(buffer),
+                TradeRecord.readFromBuffer(buffer),
                 statusFromOrdinal(buffer.readVarInt()));
         }
 
@@ -235,9 +235,9 @@ public class JobCaravanLeader extends AbstractJob<EntityAIWorkCaravanLeader, Job
         {
             final int agility = getCitizen().getCitizenSkillHandler().getLevel(Skill.Agility);
             final AttributeModifier modifier = new AttributeModifier(
-                CitizenConstants.SKILL_BONUS_ADD_NAME,
+                CitizenConstants.SKILL_BONUS_ADD,
                 agility * BONUS_SPEED_PER_AGILITY_LEVEL,
-                AttributeModifier.Operation.ADD_VALUE);
+                AttributeModifier.Operation.ADDITION);
             AttributeModifierUtils.addModifier(entity, modifier, Attributes.MOVEMENT_SPEED);
         });
     }
@@ -1074,9 +1074,9 @@ public class JobCaravanLeader extends AbstractJob<EntityAIWorkCaravanLeader, Job
 
     /** 序列化到 NBT：随市民数据保存，重载世界后 AI 能恢复到正确状态。 */
     @Override
-    public CompoundTag serializeNBT(final HolderLookup.Provider provider)
+    public CompoundTag serializeNBT()
     {
-        final CompoundTag tag = super.serializeNBT(provider);
+        final CompoundTag tag = super.serializeNBT();
         tag.putBoolean(TAG_AWAY, away);
         tag.putInt(TAG_AWAY_PHASE, awayPhase.ordinal());
         tag.putInt(TAG_AWAY_DISTANCE, awayDistance);
@@ -1107,11 +1107,11 @@ public class JobCaravanLeader extends AbstractJob<EntityAIWorkCaravanLeader, Job
         final ListTag tripList = new ListTag();
         for (final TripTrade offer : trip)
         {
-            tripList.add(offer.save(provider));
+            tripList.add(offer.save());
         }
         tag.put(TAG_TRIP, tripList);
-        tag.put(TAG_SUPPLIES, serializeStacks(provider, supplies));
-        tag.put(TAG_RESULTS, serializeStacks(provider, results));
+        tag.put(TAG_SUPPLIES, serializeStacks(supplies));
+        tag.put(TAG_RESULTS, serializeStacks(results));
         final CompoundTag illness = new CompoundTag();
         for (final Map.Entry<UUID, Integer> entry : nightIllnessChance.entrySet())
         {
@@ -1123,9 +1123,9 @@ public class JobCaravanLeader extends AbstractJob<EntityAIWorkCaravanLeader, Job
 
     /** 从 NBT 恢复状态。 */
     @Override
-    public void deserializeNBT(final HolderLookup.Provider provider, final CompoundTag tag)
+    public void deserializeNBT(final CompoundTag tag)
     {
-        super.deserializeNBT(provider, tag);
+        super.deserializeNBT(tag);
         away = tag.getBoolean(TAG_AWAY);
         final int phaseOrdinal = tag.getInt(TAG_AWAY_PHASE);
         awayPhase = phaseOrdinal >= 0 && phaseOrdinal < AwayPhase.values().length
@@ -1144,16 +1144,16 @@ public class JobCaravanLeader extends AbstractJob<EntityAIWorkCaravanLeader, Job
         trip.clear();
         for (final Tag element : tag.getList(TAG_TRIP, Tag.TAG_COMPOUND))
         {
-            final TripTrade offer = TripTrade.load(provider, (CompoundTag) element);
+            final TripTrade offer = TripTrade.load((CompoundTag) element);
             if (offer != null && offer.trade() != null)
             {
                 trip.add(offer);
             }
         }
         supplies.clear();
-        supplies.addAll(deserializeStacks(provider, tag.getList(TAG_SUPPLIES, Tag.TAG_COMPOUND)));
+        supplies.addAll(deserializeStacks(tag.getList(TAG_SUPPLIES, Tag.TAG_COMPOUND)));
         results.clear();
-        results.addAll(deserializeStacks(provider, tag.getList(TAG_RESULTS, Tag.TAG_COMPOUND)));
+        results.addAll(deserializeStacks(tag.getList(TAG_RESULTS, Tag.TAG_COMPOUND)));
         nightIllnessChance.clear();
         final CompoundTag illness = tag.getCompound(TAG_NIGHT_ILLNESS);
         for (final String key : illness.getAllKeys())
@@ -1169,24 +1169,24 @@ public class JobCaravanLeader extends AbstractJob<EntityAIWorkCaravanLeader, Job
         }
     }
 
-    private static ListTag serializeStacks(final HolderLookup.Provider provider, final List<ItemStack> stacks)
+    private static ListTag serializeStacks(final List<ItemStack> stacks)
     {
         final ListTag list = new ListTag();
         for (final ItemStack stack : stacks)
         {
-            list.add(stack.saveOptional(provider));
+            list.add(stack.save(new CompoundTag()));
         }
         return list;
     }
 
-    private static List<ItemStack> deserializeStacks(final HolderLookup.Provider provider, final ListTag list)
+    private static List<ItemStack> deserializeStacks(final ListTag list)
     {
         final List<ItemStack> stacks = new ArrayList<>();
         for (final Tag tag : list)
         {
             if (tag instanceof CompoundTag compound)
             {
-                final ItemStack stack = ItemStack.parseOptional(provider, compound);
+                final ItemStack stack = ItemStack.of(compound);
                 if (!stack.isEmpty())
                 {
                     stacks.add(stack);

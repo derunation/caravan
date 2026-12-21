@@ -26,7 +26,7 @@ public class WindowCaravanRenameVillager extends BOWindow implements ButtonHandl
         final UUID villagerId,
         final String currentName)
     {
-        super(ResourceLocation.fromNamespaceAndPath(CaravanMod.MODID, "gui/windowcaravanrename.xml"));
+        super(new ResourceLocation(CaravanMod.MODID, "gui/windowcaravanrename.xml"));
         this.building = building;
         this.villagerId = villagerId;
         findPaneOfTypeByID("name", TextField.class)

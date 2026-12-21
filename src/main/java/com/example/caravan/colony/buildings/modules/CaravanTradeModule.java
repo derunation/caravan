@@ -33,11 +33,10 @@ import com.minecolonies.core.colony.buildings.modules.WorkerBuildingModule;
 import com.minecolonies.core.colony.requestsystem.management.IStandardRequestManager;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -53,7 +52,8 @@ import net.minecraft.world.item.trading.MerchantOffer;
 import net.minecraft.world.item.trading.MerchantOffers;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.flag.FeatureFlags;
-import net.neoforged.neoforge.items.IItemHandler;
+import net.minecraftforge.common.capabilities.ForgeCapabilities;
+import net.minecraftforge.items.IItemHandler;
 import org.apache.logging.log4j.util.TriConsumer;
 
 import java.util.ArrayList;
@@ -2108,7 +2108,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
         int count = 0;
         try
         {
-            final IItemHandler hut = getBuilding() != null ? getBuilding().getItemHandlerCap((net.minecraft.core.Direction) null) : null;
+            final IItemHandler hut = getBuilding() != null ? getBuilding().getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null) : null;
             if (hut != null)
             {
                 count += countInHandler(hut, new ItemStorage(item));
@@ -2149,7 +2149,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
         try
         {
             final IItemHandler hut = getBuilding() != null
-                ? getBuilding().getItemHandlerCap((net.minecraft.core.Direction) null) : null;
+                ? getBuilding().getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null) : null;
             return hut != null ? countInHandler(hut, new ItemStorage(item)) : 0;
         }
         catch (final Exception ignored)
@@ -3029,9 +3029,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
      */
     private int cleanForeignChildrenOfCaravanMarkers(final IRequestManager manager)
     {
-        int scannedMarkers = 0;
         int cancelledForeign = 0;
-        int removedStale = 0;
         try
         {
             if (!(manager instanceof IStandardRequestManager standard) || getBuilding() == null)
@@ -3058,7 +3056,6 @@ public class CaravanTradeModule extends AbstractBuildingModule
                 {
                     continue;
                 }
-                scannedMarkers++;
                 OnDemandEntry demand = null;
                 for (final OnDemandEntry entry : onDemandRequests.values())
                 {
@@ -3081,7 +3078,6 @@ public class CaravanTradeModule extends AbstractBuildingModule
                         try
                         {
                             marker.removeChild(child);
-                            removedStale++;
                         }
                         catch (final Exception ignored)
                         {
@@ -3268,10 +3264,8 @@ public class CaravanTradeModule extends AbstractBuildingModule
     /** 获取某职业指定等级的原版交易池（兼容 trade_rebalance 数据包）。 */
     public static ItemListing[] tradePoolFor(final Villager villager, final int level)
     {
-        final boolean experimental = villager.level().enabledFeatures().contains(FeatureFlags.TRADE_REBALANCE);
-        final Map<VillagerProfession, Int2ObjectMap<ItemListing[]>> trades =
-            experimental ? VillagerTrades.EXPERIMENTAL_TRADES : VillagerTrades.TRADES;
-        final Int2ObjectMap<ItemListing[]> pool = trades.get(villager.getVillagerData().getProfession());
+        final Int2ObjectMap<ItemListing[]> pool =
+            VillagerTrades.TRADES.get(villager.getVillagerData().getProfession());
         return pool != null ? pool.get(level) : null;
     }
 
@@ -3296,12 +3290,12 @@ public class CaravanTradeModule extends AbstractBuildingModule
     }
 
     @Override
-    public void serializeNBT(final HolderLookup.Provider provider, final CompoundTag tag)
+    public void serializeNBT(final CompoundTag tag)
     {
         final ListTag villagerList = new ListTag();
         for (final VillagerTradeEntry entry : villagers)
         {
-            villagerList.add(entry.save(provider));
+            villagerList.add(entry.save());
         }
         tag.put(TAG_VILLAGERS, villagerList);
 
@@ -3336,7 +3330,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
                 final IFactoryController controller = getBuilding().getColony()
                     .getRequestManager().getFactoryController();
                 final CompoundTag tokenTag = new CompoundTag();
-                tokenTag.put("t", controller.serializeTag(provider, token));
+                tokenTag.put("t", controller.serialize(token));
                 releasedList.add(tokenTag);
             }
             catch (final Exception ignored)
@@ -3367,12 +3361,12 @@ public class CaravanTradeModule extends AbstractBuildingModule
     }
 
     @Override
-    public void deserializeNBT(final HolderLookup.Provider provider, final CompoundTag tag)
+    public void deserializeNBT(final CompoundTag tag)
     {
         villagers.clear();
         for (final Tag element : tag.getList(TAG_VILLAGERS, Tag.TAG_COMPOUND))
         {
-            villagers.add(VillagerTradeEntry.load(provider, (CompoundTag) element));
+            villagers.add(VillagerTradeEntry.load((CompoundTag) element));
         }
         sortVillagersByDistance();
         modes.clear();
@@ -3399,8 +3393,8 @@ public class CaravanTradeModule extends AbstractBuildingModule
             {
                 final IFactoryController controller = getBuilding().getColony()
                     .getRequestManager().getFactoryController();
-                final IToken<?> token = (IToken<?>) controller.deserializeTag(
-                    provider, ((CompoundTag) element).getCompound("t"));
+                final IToken<?> token = (IToken<?>) controller.deserialize(
+                    ((CompoundTag) element).getCompound("t"));
                 if (token != null)
                 {
                     releasedRequests.add(token);
@@ -3426,7 +3420,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
     }
 
     @Override
-    public void serializeToView(final RegistryFriendlyByteBuf buffer)
+    public void serializeToView(final FriendlyByteBuf buffer)
     {
         // 确保 GUI 打开/刷新时拿到的始终是最新结果（石碑命名、摧毁、新增即时生效，
         // 不再依赖存储的旧名称）。
@@ -3479,7 +3473,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
         buffer.writeVarInt(getMaxSelection());
     }
 
-    private static void writeSettingToBuffer(final RegistryFriendlyByteBuf buffer, final String key, final int value)
+    private static void writeSettingToBuffer(final FriendlyByteBuf buffer, final String key, final int value)
     {
         final String[] parts = key.split(":", 2);
         buffer.writeUtf(parts[0]);

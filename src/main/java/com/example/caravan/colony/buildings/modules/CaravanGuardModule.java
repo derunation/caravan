@@ -8,11 +8,10 @@ import com.minecolonies.api.colony.buildings.modules.AbstractBuildingModule;
 import com.minecolonies.api.colony.buildings.modules.IPersistentModule;
 import com.minecolonies.core.colony.buildings.modules.GuardBuildingModule;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -45,7 +44,7 @@ public class CaravanGuardModule extends AbstractBuildingModule implements IPersi
     }
 
     @Override
-    public void deserializeNBT(final HolderLookup.Provider provider, final CompoundTag compound)
+    public void deserializeNBT(final CompoundTag compound)
     {
         assignedTowers.clear();
         final ListTag list = compound.getList(TAG_ASSIGNED, Tag.TAG_COMPOUND);
@@ -58,7 +57,7 @@ public class CaravanGuardModule extends AbstractBuildingModule implements IPersi
     }
 
     @Override
-    public void serializeNBT(final HolderLookup.Provider provider, final CompoundTag compound)
+    public void serializeNBT(final CompoundTag compound)
     {
         final ListTag list = new ListTag();
         for (final BlockPos pos : assignedTowers)
@@ -74,7 +73,7 @@ public class CaravanGuardModule extends AbstractBuildingModule implements IPersi
 
     /** 同步：殖民地所有【商队护卫】模式卫兵（名字/所属塔/是否已指派）。 */
     @Override
-    public void serializeToView(final RegistryFriendlyByteBuf buffer)
+    public void serializeToView(final FriendlyByteBuf buffer)
     {
         final IColony colony = getBuilding().getColony();
         int count = 0;

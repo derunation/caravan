@@ -3,17 +3,13 @@ package com.example.caravan.init;
 import com.example.caravan.CaravanMod;
 import com.example.caravan.colony.jobs.JobCaravanLeader;
 import com.example.caravan.colony.jobs.JobCaravanMember;
-import com.minecolonies.apiimp.CommonMinecoloniesAPIImpl;
 import com.minecolonies.api.colony.jobs.registry.JobEntry;
 import com.minecolonies.core.colony.jobs.views.DefaultJobView;
 import net.minecraft.resources.ResourceLocation;
-import net.neoforged.neoforge.registries.RegisterEvent;
 
 /**
- * 创建商队领袖/商队成员职业条目，并通过 RegisterEvent 注册到 minecolonies 的
- * JOBS 注册表（与 {@link com.example.caravan.init.ModBuildings} 的建筑注册方式一致，
- * 确保服务端与客户端注册表都包含本 mod 职业——
- * 旅行地图（minecolonies JourneymapPlugin）据此显示职业名而非“无业”）。
+ * 创建商队领袖/商队成员职业条目，并注册到 minecolonies 的 JOBS 注册表
+ * （1.20.1 使用 MineColonies 暴露的 DeferredRegister）。
  */
 public final class ModJobs
 {
@@ -21,28 +17,21 @@ public final class ModJobs
     {
     }
 
-    public static void registerJobs(final RegisterEvent event)
+    public static void registerJobs()
     {
-        if (!event.getRegistryKey().equals(CommonMinecoloniesAPIImpl.JOBS))
-        {
-            return;
-        }
         final JobEntry leader = new JobEntry.Builder()
             .setJobProducer(JobCaravanLeader::new)
             .setJobViewProducer(() -> DefaultJobView::new)
-            .setRegistryName(ResourceLocation.fromNamespaceAndPath(CaravanMod.MODID, "caravan_leader"))
+            .setRegistryName(new ResourceLocation(CaravanMod.MODID, "caravan_leader"))
             .createJobEntry();
         final JobEntry member = new JobEntry.Builder()
             .setJobProducer(JobCaravanMember::new)
             .setJobViewProducer(() -> DefaultJobView::new)
-            .setRegistryName(ResourceLocation.fromNamespaceAndPath(CaravanMod.MODID, "caravan_member"))
+            .setRegistryName(new ResourceLocation(CaravanMod.MODID, "caravan_member"))
             .createJobEntry();
-        event.register(CommonMinecoloniesAPIImpl.JOBS, helper ->
-        {
-            helper.register(leader.getKey(), leader);
-            helper.register(member.getKey(), member);
-        });
         CaravanMod.JOB_CARAVAN_LEADER = leader;
         CaravanMod.JOB_CARAVAN_MEMBER = member;
+        CaravanMod.JOBS.register("caravan_leader", () -> leader);
+        CaravanMod.JOBS.register("caravan_member", () -> member);
     }
 }

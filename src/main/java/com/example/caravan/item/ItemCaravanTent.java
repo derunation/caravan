@@ -25,11 +25,11 @@ public class ItemCaravanTent extends Item
     @Override
     public void appendHoverText(
         final ItemStack stack,
-        final TooltipContext context,
+        final net.minecraft.world.level.Level level,
         final List<Component> tooltip,
         final TooltipFlag flag)
     {
-        super.appendHoverText(stack, context, tooltip, flag);
+        super.appendHoverText(stack, level, tooltip, flag);
         tooltip.add(Component.translatable("item.caravan.caravan_tent.tooltip"));
     }
 }

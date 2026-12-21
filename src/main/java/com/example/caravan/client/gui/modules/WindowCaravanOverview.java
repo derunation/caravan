@@ -40,7 +40,7 @@ public class WindowCaravanOverview extends BOWindow
 
     public WindowCaravanOverview(final IBuildingView buildingView, final CaravanTradeListModuleView moduleView)
     {
-        super(ResourceLocation.fromNamespaceAndPath(CaravanMod.MODID, "gui/layouthuts/layoutcaravanoverview.xml"));
+        super(new ResourceLocation(CaravanMod.MODID, "gui/layouthuts/layoutcaravanoverview.xml"));
         this.buildingView = buildingView;
         this.moduleView = moduleView;
     }

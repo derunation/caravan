@@ -1,10 +1,10 @@
 package com.example.caravan.item;
 
-import com.mojang.serialization.Codec;
-import com.mojang.serialization.codecs.RecordCodecBuilder;
 import net.minecraft.core.BlockPos;
-import net.minecraft.network.RegistryFriendlyByteBuf;
-import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.ArrayList;
@@ -16,38 +16,59 @@ import java.util.List;
  */
 public record TradeRecord(BlockPos villagePos, List<ItemStack> costs, ItemStack result)
 {
-    public static final Codec<TradeRecord> CODEC = RecordCodecBuilder.create(instance -> instance.group(
-        BlockPos.CODEC.fieldOf("village_pos").forGetter(TradeRecord::villagePos),
-        ItemStack.OPTIONAL_CODEC.listOf().fieldOf("costs").forGetter(TradeRecord::costs),
-        ItemStack.OPTIONAL_CODEC.fieldOf("result").forGetter(TradeRecord::result))
-        .apply(instance, TradeRecord::new));
+    private static final String TAG_VILLAGE_POS = "village_pos";
+    private static final String TAG_COSTS = "costs";
+    private static final String TAG_RESULT = "result";
 
-    public static final StreamCodec<RegistryFriendlyByteBuf, TradeRecord> STREAM_CODEC = new StreamCodec<>()
+    public CompoundTag save()
     {
-        @Override
-        public TradeRecord decode(final RegistryFriendlyByteBuf buffer)
+        final CompoundTag tag = new CompoundTag();
+        tag.putLong(TAG_VILLAGE_POS, villagePos.asLong());
+        final ListTag list = new ListTag();
+        for (final ItemStack cost : costs)
         {
-            final BlockPos villagePos = BlockPos.STREAM_CODEC.decode(buffer);
-            final int costCount = buffer.readVarInt();
-            final List<ItemStack> costs = new ArrayList<>(costCount);
-            for (int i = 0; i < costCount; i++)
-            {
-                costs.add(ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer));
-            }
-            final ItemStack result = ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer);
-            return new TradeRecord(villagePos, costs, result);
+            list.add(cost.save(new CompoundTag()));
         }
+        tag.put(TAG_COSTS, list);
+        tag.put(TAG_RESULT, result.save(new CompoundTag()));
+        return tag;
+    }
 
-        @Override
-        public void encode(final RegistryFriendlyByteBuf buffer, final TradeRecord record)
+    public static TradeRecord load(final CompoundTag tag)
+    {
+        final List<ItemStack> costs = new ArrayList<>();
+        final ListTag list = tag.getList(TAG_COSTS, Tag.TAG_COMPOUND);
+        for (int i = 0; i < list.size(); i++)
         {
-            BlockPos.STREAM_CODEC.encode(buffer, record.villagePos());
-            buffer.writeVarInt(record.costs().size());
-            for (final ItemStack cost : record.costs())
-            {
-                ItemStack.OPTIONAL_STREAM_CODEC.encode(buffer, cost);
-            }
-            ItemStack.OPTIONAL_STREAM_CODEC.encode(buffer, record.result());
+            costs.add(ItemStack.of(list.getCompound(i)));
         }
-    };
+        return new TradeRecord(
+            BlockPos.of(tag.getLong(TAG_VILLAGE_POS)),
+            costs,
+            ItemStack.of(tag.getCompound(TAG_RESULT)));
+    }
+
+    public void writeToBuffer(final FriendlyByteBuf buffer)
+    {
+        buffer.writeBlockPos(villagePos);
+        buffer.writeVarInt(costs.size());
+        for (final ItemStack cost : costs)
+        {
+            buffer.writeItem(cost);
+        }
+        buffer.writeItem(result);
+    }
+
+    public static TradeRecord readFromBuffer(final FriendlyByteBuf buffer)
+    {
+        final BlockPos villagePos = buffer.readBlockPos();
+        final int costCount = buffer.readVarInt();
+        final List<ItemStack> costs = new ArrayList<>(costCount);
+        for (int i = 0; i < costCount; i++)
+        {
+            costs.add(buffer.readItem());
+        }
+        final ItemStack result = buffer.readItem();
+        return new TradeRecord(villagePos, costs, result);
+    }
 }

@@ -1,15 +1,14 @@
 {
   "required": true,
   "package": "com.example.caravan.mixin",
-  "compatibilityLevel": "JAVA_21",
+  "compatibilityLevel": "JAVA_17",
   "mixins": [
     "StringSettingMixin",
     "AbstractEntityAIGuardMixin",
     "AbstractAISkeletonMixin"
   ],
   "client": [
-    "client.CitizenWindowUtilsMixin",
-    "client.CitizenMeshCacheMixin"
+    "client.CitizenWindowUtilsMixin"
   ],
   "minVersion": "0.8.5"
 }

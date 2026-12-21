@@ -1,7 +1,7 @@
 package com.example.caravan.waystone;
 
 import com.example.caravan.colony.buildings.modules.VillagerTradeEntry;
-import net.blay09.mods.waystones.api.Waystone;
+import net.blay09.mods.waystones.api.IWaystone;
 import net.blay09.mods.waystones.api.WaystonesAPI;
 import net.blay09.mods.waystones.block.entity.WaystoneBlockEntityBase;
 import net.minecraft.core.BlockPos;
@@ -68,7 +68,7 @@ public final class WaystoneHelper
      * 区块已加载 → 必须存在 Waystone 方块实体（否则视为已摧毁，返回 null）；
      * 区块未加载 → 信任数据库条目。
      */
-    private static WaystoneInfo resolveInfo(final ServerLevel level, final Waystone waystone)
+    private static WaystoneInfo resolveInfo(final ServerLevel level, final IWaystone waystone)
     {
         final BlockPos pos = waystone.getPos();
         if (level.isLoaded(pos))
@@ -79,16 +79,15 @@ public final class WaystoneHelper
                 return null;
             }
             // 区块已加载：取方块实体上的最新信息（重命名/激活状态即时生效）。
-            final Waystone fresh = blockEntity.getWaystone();
-            return new WaystoneInfo(fresh.getWaystoneUid(), displayName(fresh.getEffectiveName()));
+            final IWaystone fresh = blockEntity.getWaystone();
+            return new WaystoneInfo(fresh.getWaystoneUid(), displayName(fresh.getName()));
         }
-        return new WaystoneInfo(waystone.getWaystoneUid(), displayName(waystone.getEffectiveName()));
+        return new WaystoneInfo(waystone.getWaystoneUid(), displayName(waystone.getName()));
     }
 
     /** 空白名称 → 占位标记；否则返回名称字符串。 */
-    private static String displayName(final net.minecraft.network.chat.Component name)
+    private static String displayName(final String name)
     {
-        final String text = name.getString();
-        return text == null || text.isBlank() ? VillagerTradeEntry.WAYSTONE_UNNAMED : text;
+        return name == null || name.isBlank() ? VillagerTradeEntry.WAYSTONE_UNNAMED : name;
     }
 }

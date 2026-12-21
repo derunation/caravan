@@ -28,7 +28,7 @@ public class WindowCaravanGuard extends AbstractModuleWindow<CaravanGuardModuleV
 
     public WindowCaravanGuard(final IBuildingView buildingView, final CaravanGuardModuleView moduleView)
     {
-        super(moduleView, ResourceLocation.fromNamespaceAndPath(CaravanMod.MODID, "gui/layouthuts/layoutcaravanguard.xml"));
+        super(moduleView, new ResourceLocation(CaravanMod.MODID, "gui/layouthuts/layoutcaravanguard.xml"));
         this.guardList = findPaneOfTypeByID(LIST_GUARDS, ScrollingList.class);
         this.emptyText = findPaneOfTypeByID("noguardwarning", Text.class);
         registerButton("assignGuard", this::assignGuardClicked);

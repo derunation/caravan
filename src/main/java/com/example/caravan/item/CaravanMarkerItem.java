@@ -8,6 +8,8 @@ import com.example.caravan.colony.buildings.modules.VillagerTradeEntry;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionHand;
@@ -35,9 +37,30 @@ import java.util.List;
  */
 public class CaravanMarkerItem extends Item
 {
+    private static final String TAG_BOUND_HUT = "bound_hut";
+
     public CaravanMarkerItem(final Properties properties)
     {
         super(properties);
+    }
+
+    /** Store the bound hut position in the marker's NBT. */
+    public static void setBoundHut(final ItemStack stack, final BlockPos hutPos)
+    {
+        stack.getOrCreateTag().putIntArray(TAG_BOUND_HUT,
+            new int[]{hutPos.getX(), hutPos.getY(), hutPos.getZ()});
+    }
+
+    /** Read the bound hut position from the marker's NBT, or null when unbound. */
+    public static BlockPos getBoundHut(final ItemStack stack)
+    {
+        final CompoundTag tag = stack.getTag();
+        if (tag == null || !tag.contains(TAG_BOUND_HUT, Tag.TAG_INT_ARRAY))
+        {
+            return null;
+        }
+        final int[] pos = tag.getIntArray(TAG_BOUND_HUT);
+        return pos.length == 3 ? new BlockPos(pos[0], pos[1], pos[2]) : null;
     }
 
     /**
@@ -51,7 +74,7 @@ public class CaravanMarkerItem extends Item
             && context.getLevel().getBlockState(context.getClickedPos()).getBlock() instanceof BlockHutCaravanLeader)
         {
             final BlockPos hutPos = context.getClickedPos();
-            context.getItemInHand().set(CaravanMod.BOUND_HUT.get(), hutPos);
+            setBoundHut(context.getItemInHand(), hutPos);
             context.getPlayer().displayClientMessage(Component.translatable(
                 "item.caravan.caravan_marker.bound",
                 hutPos.getX(), hutPos.getY(), hutPos.getZ()), true);
@@ -78,7 +101,7 @@ public class CaravanMarkerItem extends Item
         }
 
         final ItemStack stack = player.getItemInHand(hand);
-        final BlockPos hutPos = stack.get(CaravanMod.BOUND_HUT);
+        final BlockPos hutPos = getBoundHut(stack);
         if (hutPos == null)
         {
             player.displayClientMessage(Component.translatable("item.caravan.caravan_marker.not_bound"), true);
@@ -133,7 +156,7 @@ public class CaravanMarkerItem extends Item
         }
         final Villager villager = (Villager) target;
 
-        final BlockPos hutPos = stack.get(CaravanMod.BOUND_HUT);
+        final BlockPos hutPos = getBoundHut(stack);
         if (hutPos == null)
         {
             player.displayClientMessage(Component.translatable("item.caravan.caravan_marker.not_bound"), true);
@@ -172,13 +195,13 @@ public class CaravanMarkerItem extends Item
     @Override
     public void appendHoverText(
         final ItemStack stack,
-        final TooltipContext context,
+        final net.minecraft.world.level.Level level,
         final List<Component> tooltip,
         final TooltipFlag flag)
     {
-        super.appendHoverText(stack, context, tooltip, flag);
+        super.appendHoverText(stack, level, tooltip, flag);
 
-        final BlockPos boundHut = stack.get(CaravanMod.BOUND_HUT);
+        final BlockPos boundHut = getBoundHut(stack);
         if (boundHut == null)
         {
             tooltip.add(Component.translatable("item.caravan.caravan_marker.tooltip.unbound"));

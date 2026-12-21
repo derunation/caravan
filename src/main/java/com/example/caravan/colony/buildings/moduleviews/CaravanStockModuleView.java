@@ -3,7 +3,7 @@ package com.example.caravan.colony.buildings.moduleviews;
 import com.example.caravan.client.gui.modules.WindowCaravanStock;
 import com.ldtteam.blockui.views.BOWindow;
 import com.minecolonies.api.colony.buildings.modules.AbstractBuildingModuleView;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 
@@ -39,7 +39,7 @@ public class CaravanStockModuleView extends AbstractBuildingModuleView
     }
 
     @Override
-    public void deserialize(final RegistryFriendlyByteBuf buffer)
+    public void deserialize(final FriendlyByteBuf buffer)
     {
         minEmeraldStock = buffer.readVarInt();
         tentCarryCount = buffer.readVarInt();
@@ -62,6 +62,6 @@ public class CaravanStockModuleView extends AbstractBuildingModuleView
     @Override
     public ResourceLocation getIconResourceLocation()
     {
-        return ResourceLocation.fromNamespaceAndPath("minecolonies", "textures/gui/modules/settings.png");
+        return new ResourceLocation("minecolonies", "textures/gui/modules/settings.png");
     }
 }

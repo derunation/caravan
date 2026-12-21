@@ -12,11 +12,12 @@ import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.core.colony.buildings.modules.WorkerBuildingModule;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.neoforged.neoforge.items.IItemHandler;
+import net.minecraftforge.common.capabilities.ForgeCapabilities;
+import net.minecraftforge.items.IItemHandler;
 
 import java.util.List;
 import java.util.Objects;
@@ -94,7 +95,7 @@ public class CaravanLogModule extends AbstractBuildingModule implements IPersist
     }
 
     @Override
-    public void serializeToView(final RegistryFriendlyByteBuf buffer)
+    public void serializeToView(final FriendlyByteBuf buffer)
     {
         final JobCaravanLeader job = findLeaderJob();
         if (job == null)
@@ -169,13 +170,13 @@ public class CaravanLogModule extends AbstractBuildingModule implements IPersist
         final java.util.Map<net.minecraft.world.item.Item, Integer> allocated = new java.util.HashMap<>();
         for (final java.util.Map.Entry<Integer, net.minecraft.world.item.ItemStack> entry : results.entrySet())
         {
-            ItemStack.OPTIONAL_STREAM_CODEC.encode(buffer, entry.getValue());
+            buffer.writeItem(entry.getValue());
             final java.util.List<net.minecraft.world.item.ItemStack> offerCosts = costs.getOrDefault(entry.getKey(), java.util.List.of());
             final int totalCopies = totals.getOrDefault(entry.getKey(), 0);
             buffer.writeVarInt(offerCosts.size());
             for (final ItemStack cost : offerCosts)
             {
-                ItemStack.OPTIONAL_STREAM_CODEC.encode(buffer, cost);
+                buffer.writeItem(cost);
                 // 截断到该交易的需要量；同一种售出品按行程顺序减值分配）。
                 final int needed = cost.getCount() * totalCopies;
                 final int already = allocated.getOrDefault(cost.getItem(), 0);
@@ -187,25 +188,25 @@ public class CaravanLogModule extends AbstractBuildingModule implements IPersist
             buffer.writeVarInt(totalCopies);
         }
         // 供旅行地图标记使用；回程阶段无下一目的地时传空物品。
-        ItemStack.OPTIONAL_STREAM_CODEC.encode(buffer, nextDestinationTradeIcon(job));
+        buffer.writeItem(nextDestinationTradeIcon(job));
         // 显示上限 3 顶（不与饥饿人数挂钩）。
         final java.util.List<ItemStack> tents = caravanTents(job);
         buffer.writeVarInt(tents.size());
         for (final ItemStack tent : tents)
         {
-            ItemStack.OPTIONAL_STREAM_CODEC.encode(buffer, tent);
+            buffer.writeItem(tent);
         }
         final java.util.List<ItemStack> foods = caravanFoods(job);
         buffer.writeVarInt(foods.size());
         for (final ItemStack food : foods)
         {
-            ItemStack.OPTIONAL_STREAM_CODEC.encode(buffer, food);
+            buffer.writeItem(food);
         }
         final java.util.List<ItemStack> torches = caravanTorches(job);
         buffer.writeVarInt(torches.size());
         for (final ItemStack torch : torches)
         {
-            ItemStack.OPTIONAL_STREAM_CODEC.encode(buffer, torch);
+            buffer.writeItem(torch);
         }
         buffer.writeVarInt(job.hungryCount());
     }
@@ -457,7 +458,7 @@ public class CaravanLogModule extends AbstractBuildingModule implements IPersist
         return nearest.trade().result();
     }
 
-    private static void writePos(final RegistryFriendlyByteBuf buffer, final BlockPos pos)
+    private static void writePos(final FriendlyByteBuf buffer, final BlockPos pos)
     {
         buffer.writeBoolean(pos != null);
         if (pos != null)
@@ -474,7 +475,7 @@ public class CaravanLogModule extends AbstractBuildingModule implements IPersist
         int count = 0;
         try
         {
-            final IItemHandler hut = getBuilding().getItemHandlerCap((Direction) null);
+            final IItemHandler hut = getBuilding().getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
             if (hut != null)
             {
                 for (int slot = 0; slot < hut.getSlots(); slot++)

@@ -39,6 +39,6 @@ public class WindowHutCaravanLeader extends WindowHutWorkerModulePlaceholder<Car
             return;
         }
         // 未消失：与 minecolonies 原按钮行为一致（发送召回消息）。
-        new RecallCitizenMessage(buildingView).sendToServer();
+        com.minecolonies.core.Network.getNetwork().sendToServer(new RecallCitizenMessage(buildingView));
     }
 }

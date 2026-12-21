@@ -48,9 +48,9 @@ public class JobCaravanMember extends AbstractJob<EntityAIWorkCaravanMember, Job
         {
             final int agility = getCitizen().getCitizenSkillHandler().getLevel(Skill.Agility);
             final AttributeModifier modifier = new AttributeModifier(
-                CitizenConstants.SKILL_BONUS_ADD_NAME,
+                CitizenConstants.SKILL_BONUS_ADD,
                 agility * 0.003D,
-                AttributeModifier.Operation.ADD_VALUE);
+                AttributeModifier.Operation.ADDITION);
             AttributeModifierUtils.addModifier(entity, modifier, Attributes.MOVEMENT_SPEED);
         });
     }

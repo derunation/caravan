@@ -338,7 +338,7 @@ public class CaravanJourneyMapPlugin implements IClientPlugin
         if (itemId.getNamespace().equals("minecraft"))
         {
             final MapImage itemTexture = tryLoadTexture(
-                ResourceLocation.fromNamespaceAndPath("minecraft", "textures/item/" + itemId.getPath() + ".png"));
+                new ResourceLocation("minecraft", "textures/item/" + itemId.getPath() + ".png"));
             if (itemTexture != null)
             {
                 return itemTexture;
@@ -346,7 +346,7 @@ public class CaravanJourneyMapPlugin implements IClientPlugin
             if (item instanceof net.minecraft.world.item.BlockItem)
             {
                 final MapImage blockTexture = tryLoadTexture(
-                    ResourceLocation.fromNamespaceAndPath("minecraft", "textures/block/" + itemId.getPath() + ".png"));
+                    new ResourceLocation("minecraft", "textures/block/" + itemId.getPath() + ".png"));
                 if (blockTexture != null)
                 {
                     return blockTexture;
@@ -385,7 +385,7 @@ public class CaravanJourneyMapPlugin implements IClientPlugin
         if (emeraldIcon == null)
         {
             final MapImage emerald = tryLoadTexture(
-                ResourceLocation.withDefaultNamespace("textures/item/emerald.png"));
+                new ResourceLocation("minecraft", "textures/item/emerald.png"));
             emeraldIcon = emerald != null ? emerald : buildFallbackIcon();
         }
         return emeraldIcon;

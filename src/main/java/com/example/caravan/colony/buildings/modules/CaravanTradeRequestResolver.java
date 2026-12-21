@@ -57,10 +57,7 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
         final IRequestManager manager,
         final IRequest<? extends IDeliverable> request)
     {
-        if (!(request.getRequest() instanceof IDeliverable deliverable))
-        {
-            return false;
-        }
+        final IDeliverable deliverable = request.getRequest();
         final CaravanTradeModule module = findModule(manager);
         if (module == null)
         {
@@ -128,9 +125,9 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
             return;
         }
         final CaravanTradeModule module = findModule(manager);
-        if (module != null && request.getRequest() instanceof IDeliverable deliverable)
+        if (module != null)
         {
-            module.adoptRequest(manager, request, deliverable);
+            module.adoptRequest(manager, request, request.getRequest());
         }
     }
 

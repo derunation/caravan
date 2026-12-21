@@ -7,7 +7,7 @@ import com.example.caravan.colony.buildings.modules.TradeOfferData;
 import com.example.caravan.colony.buildings.modules.VillagerTradeEntry;
 import com.ldtteam.blockui.views.BOWindow;
 import com.minecolonies.api.colony.buildings.modules.AbstractBuildingModuleView;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.npc.VillagerData;
@@ -32,7 +32,7 @@ public class CaravanTradeListModuleView extends AbstractBuildingModuleView
     private int maxSelection = 1;
 
     @Override
-    public void deserialize(final RegistryFriendlyByteBuf buffer)
+    public void deserialize(final FriendlyByteBuf buffer)
     {
         villagers.clear();
         final int villagerCount = buffer.readVarInt();
@@ -81,7 +81,7 @@ public class CaravanTradeListModuleView extends AbstractBuildingModuleView
         maxSelection = buffer.readVarInt();
     }
 
-    private static String readSettingKey(final RegistryFriendlyByteBuf buffer)
+    private static String readSettingKey(final FriendlyByteBuf buffer)
     {
         return buffer.readUtf() + ":" + buffer.readVarInt();
     }
@@ -108,7 +108,7 @@ public class CaravanTradeListModuleView extends AbstractBuildingModuleView
     @Override
     public ResourceLocation getIconResourceLocation()
     {
-        return ResourceLocation.fromNamespaceAndPath("minecolonies", "textures/gui/modules/inventory.png");
+        return new ResourceLocation("minecolonies", "textures/gui/modules/inventory.png");
     }
 
     public List<VillagerTradeEntry> getVillagers()

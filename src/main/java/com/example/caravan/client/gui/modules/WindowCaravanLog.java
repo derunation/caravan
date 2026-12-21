@@ -42,7 +42,7 @@ public class WindowCaravanLog extends AbstractModuleWindow<CaravanLogModuleView>
 
     public WindowCaravanLog(final IBuildingView buildingView, final CaravanLogModuleView moduleView)
     {
-        super(moduleView, ResourceLocation.fromNamespaceAndPath(CaravanMod.MODID, "gui/layouthuts/layoutcaravanlog.xml"));
+        super(moduleView, new ResourceLocation(CaravanMod.MODID, "gui/layouthuts/layoutcaravanlog.xml"));
         this.tradeList = findPaneOfTypeByID(LIST_TRADES, ScrollingList.class);
     }
 
@@ -123,7 +123,7 @@ public class WindowCaravanLog extends AbstractModuleWindow<CaravanLogModuleView>
             saturationIcon.setVisible(!noConsumables);
             if (!noConsumables)
             {
-                saturationIcon.setImage(ResourceLocation.withDefaultNamespace(
+                saturationIcon.setImage(new ResourceLocation("minecraft", 
                     moduleView.getHungryCount() > 0 ? "hud/food_empty" : "hud/food_full"), false);
                 // 不会被物品图标角标遮挡），替代 onHoverId 隐藏文本方案。
                 final Tooltip saturationTooltip = new Tooltip();

@@ -1,4 +1,4 @@
-{
+﻿{
   "type": "minecraft:crafting_shaped",
   "category": "misc",
   "pattern": [
@@ -18,7 +18,7 @@
     }
   },
   "result": {
-    "id": "caravan:caravan_marker",
+    "item": "caravan:caravan_marker",
     "count": 1
   }
 }

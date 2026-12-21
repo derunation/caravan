@@ -53,7 +53,7 @@ public class CaravanExperienceHandler implements ICitizenExperienceHandler
         final double homeLevel = home != null ? home.getBuildingLevelEquivalent() : 0.0;
         double amount = xp * (1.0 + (workBuilding.getBuildingLevelEquivalent() + homeLevel) / 10.0);
         // 饱食度 <= 0 时不获得经验（与本体一致）。
-        if (data.getSaturation() <= 0.0)
+        if (((com.minecolonies.core.colony.CitizenData) data).getSaturation() <= 0.0)
         {
             return;
         }

@@ -3,9 +3,8 @@ package com.example.caravan.colony.buildings.modules;
 import com.minecolonies.api.colony.buildings.modules.AbstractBuildingModule;
 import com.minecolonies.api.colony.buildings.modules.IAltersRequiredItems;
 import com.minecolonies.api.colony.buildings.modules.IPersistentModule;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import org.apache.logging.log4j.util.TriConsumer;
@@ -102,7 +101,7 @@ public class CaravanStockModule extends AbstractBuildingModule implements IPersi
     }
 
     @Override
-    public void serializeNBT(final HolderLookup.Provider provider, final CompoundTag tag)
+    public void serializeNBT(final CompoundTag tag)
     {
         tag.putInt(TAG_MIN_STOCK, minEmeraldStock);
         tag.putInt(TAG_TENT_COUNT, tentCarryCount);
@@ -111,7 +110,7 @@ public class CaravanStockModule extends AbstractBuildingModule implements IPersi
     }
 
     @Override
-    public void deserializeNBT(final HolderLookup.Provider provider, final CompoundTag tag)
+    public void deserializeNBT(final CompoundTag tag)
     {
         minEmeraldStock = tag.contains(TAG_MIN_STOCK) ? tag.getInt(TAG_MIN_STOCK) : DEFAULT_MIN_STOCK;
         tentCarryCount = tag.contains(TAG_TENT_COUNT)
@@ -126,7 +125,7 @@ public class CaravanStockModule extends AbstractBuildingModule implements IPersi
     }
 
     @Override
-    public void serializeToView(final RegistryFriendlyByteBuf buffer)
+    public void serializeToView(final FriendlyByteBuf buffer)
     {
         buffer.writeVarInt(minEmeraldStock);
         buffer.writeVarInt(tentCarryCount);

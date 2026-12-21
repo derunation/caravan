@@ -6,7 +6,7 @@ import com.example.caravan.colony.jobs.JobCaravanLeader;
 import com.ldtteam.blockui.views.BOWindow;
 import com.minecolonies.api.colony.buildings.modules.AbstractBuildingModuleView;
 import net.minecraft.core.BlockPos;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
@@ -51,7 +51,7 @@ public class CaravanLogModuleView extends AbstractBuildingModuleView
     private int hungryCount;
 
     @Override
-    public void deserialize(final RegistryFriendlyByteBuf buffer)
+    public void deserialize(final FriendlyByteBuf buffer)
     {
         hasLeader = buffer.readBoolean();
         if (!hasLeader)
@@ -119,12 +119,12 @@ public class CaravanLogModuleView extends AbstractBuildingModuleView
         final int count = buffer.readVarInt();
         for (int i = 0; i < count; i++)
         {
-            final ItemStack result = ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer);
+            final ItemStack result = buffer.readItem();
             final int costCount = buffer.readVarInt();
             final List<ItemStack> costs = new ArrayList<>(costCount);
             for (int c = 0; c < costCount; c++)
             {
-                costs.add(ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer));
+                costs.add(buffer.readItem());
             }
             final List<Integer> supplied = new ArrayList<>(costCount);
             for (int c = 0; c < costCount; c++)
@@ -134,12 +134,12 @@ public class CaravanLogModuleView extends AbstractBuildingModuleView
             trades.add(new LogTradeEntry(
                 result, costs, supplied, buffer.readVarInt(), buffer.readVarInt()));
         }
-        nextTradeIcon = ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer);
+        nextTradeIcon = buffer.readItem();
         tentStacks.clear();
         final int tentCount = buffer.readVarInt();
         for (int i = 0; i < tentCount; i++)
         {
-            final ItemStack tent = ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer);
+            final ItemStack tent = buffer.readItem();
             if (!tent.isEmpty())
             {
                 tentStacks.add(tent);
@@ -149,7 +149,7 @@ public class CaravanLogModuleView extends AbstractBuildingModuleView
         final int foodCount = buffer.readVarInt();
         for (int i = 0; i < foodCount; i++)
         {
-            final ItemStack food = ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer);
+            final ItemStack food = buffer.readItem();
             if (!food.isEmpty())
             {
                 foodStacks.add(food);
@@ -159,7 +159,7 @@ public class CaravanLogModuleView extends AbstractBuildingModuleView
         final int torchCount = buffer.readVarInt();
         for (int i = 0; i < torchCount; i++)
         {
-            final ItemStack torch = ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer);
+            final ItemStack torch = buffer.readItem();
             if (!torch.isEmpty())
             {
                 torchStacks.add(torch);
@@ -168,7 +168,7 @@ public class CaravanLogModuleView extends AbstractBuildingModuleView
         hungryCount = buffer.readVarInt();
     }
 
-    private static BlockPos readPos(final RegistryFriendlyByteBuf buffer)
+    private static BlockPos readPos(final FriendlyByteBuf buffer)
     {
         return buffer.readBoolean()
             ? new BlockPos(buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt())
@@ -190,7 +190,7 @@ public class CaravanLogModuleView extends AbstractBuildingModuleView
     @Override
     public ResourceLocation getIconResourceLocation()
     {
-        return ResourceLocation.fromNamespaceAndPath("minecolonies", "textures/gui/modules/info.png");
+        return new ResourceLocation("minecolonies", "textures/gui/modules/info.png");
     }
 
     public boolean hasLeader()

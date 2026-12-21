@@ -4,18 +4,16 @@ import com.example.caravan.CaravanMod;
 import com.example.caravan.colony.buildings.BuildingCaravanLeader;
 import com.example.caravan.colony.buildings.modules.CaravanTradeModule;
 import com.example.caravan.colony.jobs.JobCaravanLeader;
-import com.ldtteam.common.network.PlayMessageType;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.views.IBuildingView;
+import net.minecraftforge.network.NetworkEvent;
 import com.minecolonies.api.colony.requestsystem.manager.IRequestManager;
 import com.minecolonies.api.colony.requestsystem.request.IRequest;
 import com.minecolonies.api.colony.requestsystem.request.RequestState;
 import com.minecolonies.api.colony.requestsystem.token.IToken;
-import com.minecolonies.core.network.messages.server.AbstractBuildingServerMessage;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Items;
-import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -26,34 +24,37 @@ import java.util.Collection;
  * 若商队领袖处于【等待物品】阶段，则清空其在小屋发布的所有请求，
  * 让 AI 以最新的交易列表重新备货。
  */
-public class CaravanCloseGuiMessage extends AbstractBuildingServerMessage<BuildingCaravanLeader>
+public class CaravanCloseGuiMessage extends CaravanBuildingServerMessage<BuildingCaravanLeader>
 {
-    public static final PlayMessageType<?> TYPE =
-        PlayMessageType.forServer(CaravanMod.MODID, "close_gui", CaravanCloseGuiMessage::new);
+
+    public CaravanCloseGuiMessage()
+    {
+        super();
+    }
 
     public CaravanCloseGuiMessage(final IBuildingView buildingView)
     {
-        super(TYPE, buildingView);
-    }
-
-    protected CaravanCloseGuiMessage(final RegistryFriendlyByteBuf buffer, final PlayMessageType<?> type)
-    {
-        super(buffer, type);
+        super(buildingView);
     }
 
     @Override
-    protected void toBytes(final RegistryFriendlyByteBuf buffer)
+    protected void fromBytesOverride(final FriendlyByteBuf buffer)
     {
-        super.toBytes(buffer);
     }
 
     @Override
-    protected void onExecute(
-        final IPayloadContext context,
-        final ServerPlayer player,
+    protected void toBytesOverride(final FriendlyByteBuf buffer)
+    {
+    }
+
+    @Override
+        protected void onExecute(
+        final NetworkEvent.Context context,
+        final boolean onClientSide,
         final IColony colony,
         final BuildingCaravanLeader building)
     {
+        final ServerPlayer player = context.getSender();
         final CaravanTradeModule module = building.getFirstModuleOccurance(CaravanTradeModule.class);
         if (module == null)
         {

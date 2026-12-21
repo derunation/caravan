@@ -6,9 +6,8 @@ import com.minecolonies.api.colony.requestsystem.location.ILocation;
 import com.minecolonies.api.colony.requestsystem.resolver.IRequestResolverFactory;
 import com.minecolonies.api.colony.requestsystem.token.IToken;
 import com.minecolonies.api.util.constant.TypeConstants;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 
 /**
  * 请求系统持久化/重建 resolver 时使用（序列化为 token + location）。
@@ -50,24 +49,22 @@ public class CaravanTradeRequestResolverFactory implements IRequestResolverFacto
 
     @Override
     public CompoundTag serialize(
-        final HolderLookup.Provider provider,
         final IFactoryController controller,
         final CaravanTradeRequestResolver resolver)
     {
         final CompoundTag tag = new CompoundTag();
-        tag.put(NBT_TOKEN, controller.serializeTag(provider, resolver.getId()));
-        tag.put(NBT_LOCATION, controller.serializeTag(provider, resolver.getLocation()));
+        tag.put(NBT_TOKEN, controller.serialize(resolver.getId()));
+        tag.put(NBT_LOCATION, controller.serialize(resolver.getLocation()));
         return tag;
     }
 
     @Override
     public CaravanTradeRequestResolver deserialize(
-        final HolderLookup.Provider provider,
         final IFactoryController controller,
         final CompoundTag tag)
     {
-        final IToken<?> token = (IToken<?>) controller.deserializeTag(provider, tag.getCompound(NBT_TOKEN));
-        final ILocation location = (ILocation) controller.deserializeTag(provider, tag.getCompound(NBT_LOCATION));
+        final IToken<?> token = (IToken<?>) controller.deserialize(tag.getCompound(NBT_TOKEN));
+        final ILocation location = (ILocation) controller.deserialize(tag.getCompound(NBT_LOCATION));
         return new CaravanTradeRequestResolver(location, token);
     }
 
@@ -75,7 +72,7 @@ public class CaravanTradeRequestResolverFactory implements IRequestResolverFacto
     public void serialize(
         final IFactoryController controller,
         final CaravanTradeRequestResolver resolver,
-        final RegistryFriendlyByteBuf buffer)
+        final FriendlyByteBuf buffer)
     {
         controller.serialize(buffer, resolver.getId());
         controller.serialize(buffer, resolver.getLocation());
@@ -84,7 +81,7 @@ public class CaravanTradeRequestResolverFactory implements IRequestResolverFacto
     @Override
     public CaravanTradeRequestResolver deserialize(
         final IFactoryController controller,
-        final RegistryFriendlyByteBuf buffer)
+        final FriendlyByteBuf buffer)
     {
         final IToken<?> token = (IToken<?>) controller.deserialize(buffer);
         final ILocation location = (ILocation) controller.deserialize(buffer);

@@ -4,7 +4,7 @@ import com.example.caravan.client.gui.modules.WindowCaravanGuard;
 import com.ldtteam.blockui.views.BOWindow;
 import com.minecolonies.api.colony.buildings.modules.AbstractBuildingModuleView;
 import net.minecraft.core.BlockPos;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 
@@ -21,7 +21,7 @@ public class CaravanGuardModuleView extends AbstractBuildingModuleView
     private final List<GuardEntry> guards = new ArrayList<>();
 
     @Override
-    public void deserialize(final RegistryFriendlyByteBuf buffer)
+    public void deserialize(final FriendlyByteBuf buffer)
     {
         guards.clear();
         final int count = buffer.readVarInt();
@@ -55,6 +55,6 @@ public class CaravanGuardModuleView extends AbstractBuildingModuleView
     @Override
     public ResourceLocation getIconResourceLocation()
     {
-        return ResourceLocation.fromNamespaceAndPath("minecolonies", "textures/gui/modules/sword.png");
+        return new ResourceLocation("minecolonies", "textures/gui/modules/sword.png");
     }
 }

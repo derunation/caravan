@@ -6,11 +6,11 @@ import com.ldtteam.structurize.storage.StructurePacks;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.Tuple;
 import net.minecraft.world.entity.player.Player;
+import net.minecraftforge.server.ServerLifecycleHooks;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -49,11 +49,11 @@ public final class CaravanBlueprintFixer
     /**
      * 商队小屋加载后调用：异步检查主建筑路径，并在 byzantine 风格下检查子建筑。
      */
-    public static void schedule(final BuildingCaravanLeader building, final HolderLookup.Provider provider)
+    public static void schedule(final BuildingCaravanLeader building)
     {
         try
         {
-            if (building == null || provider == null)
+            if (building == null)
             {
                 return;
             }
@@ -76,7 +76,7 @@ public final class CaravanBlueprintFixer
             {
                 return;
             }
-            final MinecraftServer server = net.neoforged.neoforge.server.ServerLifecycleHooks.getCurrentServer();
+            final MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
             if (server == null)
             {
                 return;
@@ -88,14 +88,13 @@ public final class CaravanBlueprintFixer
                 building, colony, oldPath, building.getPosition(), low,
                 high.getX() - low.getX() + 1,
                 high.getY() - low.getY() + 1,
-                high.getZ() - low.getZ() + 1,
-                provider, server);
+                high.getZ() - low.getZ() + 1, server);
 
             CompletableFuture.runAsync(() ->
             {
                 try
                 {
-                    if (StructurePacks.getBlueprint(PACK, oldPath, provider) != null)
+                    if (StructurePacks.getBlueprint(PACK, oldPath) != null)
                     {
                         snapshot.valid = true;
                         return;
@@ -135,7 +134,7 @@ public final class CaravanBlueprintFixer
             try
             {
                 final java.util.List<Blueprint> candidates =
-                    StructurePacks.getBlueprints(PACK, dir, snapshot.provider);
+                    StructurePacks.getBlueprints(PACK, dir);
                 for (final Blueprint bp : candidates)
                 {
                     final String match = matches(bp, snapshot.position, snapshot.low,
@@ -238,7 +237,6 @@ public final class CaravanBlueprintFixer
             }
 
             final MinecraftServer server = main.server;
-            final HolderLookup.Provider provider = main.provider;
             CompletableFuture.runAsync(() ->
             {
                 for (final Child child : children)
@@ -248,12 +246,12 @@ public final class CaravanBlueprintFixer
                         final String normalized = child.oldPath == null
                             ? "" : child.oldPath.replace('\\', '/');
                         if (PACK.equals(child.pack) && normalized.startsWith("trade/byzantine/")
-                            && StructurePacks.getBlueprint(PACK, normalized, provider) != null)
+                            && StructurePacks.getBlueprint(PACK, normalized) != null)
                         {
                             child.ok = true;
                             continue;
                         }
-                        child.canFix = StructurePacks.getBlueprint(PACK, child.target, provider) != null;
+                        child.canFix = StructurePacks.getBlueprint(PACK, child.target) != null;
                     }
                     catch (final Throwable ex)
                     {
@@ -392,14 +390,13 @@ public final class CaravanBlueprintFixer
         private final int sizeX;
         private final int sizeY;
         private final int sizeZ;
-        private final HolderLookup.Provider provider;
         private final MinecraftServer server;
         private volatile boolean valid;
         private volatile String newPath;
 
         private Snapshot(final BuildingCaravanLeader building, final IColony colony, final String oldPath,
             final BlockPos position, final BlockPos low, final int sizeX, final int sizeY, final int sizeZ,
-            final HolderLookup.Provider provider, final MinecraftServer server)
+            final MinecraftServer server)
         {
             this.building = building;
             this.colony = colony;
@@ -409,7 +406,6 @@ public final class CaravanBlueprintFixer
             this.sizeX = sizeX;
             this.sizeY = sizeY;
             this.sizeZ = sizeZ;
-            this.provider = provider;
             this.server = server;
         }
     }

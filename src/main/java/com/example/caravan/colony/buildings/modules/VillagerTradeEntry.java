@@ -3,12 +3,11 @@ package com.example.caravan.colony.buildings.modules;
 import com.example.caravan.waystone.WaystoneHelper;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.npc.Villager;
@@ -85,7 +84,7 @@ public record VillagerTradeEntry(
         return WaystoneHelper.findWaystoneNear(level, workstationPos);
     }
 
-    public CompoundTag save(final HolderLookup.Provider provider)
+    public CompoundTag save()
     {
         final CompoundTag tag = new CompoundTag();
         tag.putUUID(TAG_ID, villagerId);
@@ -95,7 +94,7 @@ public record VillagerTradeEntry(
         final ListTag offerList = new ListTag();
         for (final TradeOfferData offer : offers)
         {
-            offerList.add(offer.save(provider));
+            offerList.add(offer.save());
         }
         tag.put(TAG_OFFERS, offerList);
         tag.putInt(TAG_XP, xpEarned);
@@ -111,12 +110,12 @@ public record VillagerTradeEntry(
         return tag;
     }
 
-    public static VillagerTradeEntry load(final HolderLookup.Provider provider, final CompoundTag tag)
+    public static VillagerTradeEntry load(final CompoundTag tag)
     {
         final List<TradeOfferData> offers = new ArrayList<>();
         for (final Tag element : tag.getList(TAG_OFFERS, Tag.TAG_COMPOUND))
         {
-            offers.add(TradeOfferData.load(provider, (CompoundTag) element));
+            offers.add(TradeOfferData.load((CompoundTag) element));
         }
         return new VillagerTradeEntry(
             tag.getUUID(TAG_ID),
@@ -130,12 +129,12 @@ public record VillagerTradeEntry(
             tag.contains(TAG_WAYSTONE) ? tag.getString(TAG_WAYSTONE) : null);
     }
 
-    public void toBuffer(final RegistryFriendlyByteBuf buffer)
+    public void toBuffer(final FriendlyByteBuf buffer)
     {
         buffer.writeUUID(villagerId);
         buffer.writeUtf(profession);
         buffer.writeVarInt(level);
-        BlockPos.STREAM_CODEC.encode(buffer, workstationPos);
+        buffer.writeBlockPos(workstationPos);
         buffer.writeVarInt(offers.size());
         for (final TradeOfferData offer : offers)
         {
@@ -155,12 +154,12 @@ public record VillagerTradeEntry(
         }
     }
 
-    public static VillagerTradeEntry fromBuffer(final RegistryFriendlyByteBuf buffer)
+    public static VillagerTradeEntry fromBuffer(final FriendlyByteBuf buffer)
     {
         final UUID id = buffer.readUUID();
         final String profession = buffer.readUtf();
         final int level = buffer.readVarInt();
-        final BlockPos pos = BlockPos.STREAM_CODEC.decode(buffer);
+        final BlockPos pos = buffer.readBlockPos();
         final int count = buffer.readVarInt();
         final List<TradeOfferData> offers = new ArrayList<>(count);
         for (int i = 0; i < count; i++)

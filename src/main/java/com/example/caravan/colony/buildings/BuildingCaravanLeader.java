@@ -8,7 +8,6 @@ import com.minecolonies.api.colony.requestsystem.manager.IRequestManager;
 import com.minecolonies.api.colony.requestsystem.request.IRequest;
 import com.minecolonies.core.colony.buildings.AbstractBuilding;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.util.Tuple;
 import net.minecraft.world.item.ItemStack;
@@ -43,10 +42,10 @@ public class BuildingCaravanLeader extends AbstractBuilding
      * 每个商队小屋从存档加载时检查一次蓝图路径；过程异步，不阻塞服务端主线程。
      */
     @Override
-    public void deserializeNBT(final HolderLookup.Provider provider, final CompoundTag tag)
+    public void deserializeNBT(final CompoundTag tag)
     {
-        super.deserializeNBT(provider, tag);
-        CaravanBlueprintFixer.schedule(this, provider);
+        super.deserializeNBT(tag);
+        CaravanBlueprintFixer.schedule(this);
     }
 
     @Override

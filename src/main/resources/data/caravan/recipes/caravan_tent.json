@@ -1,4 +1,4 @@
-{
+﻿{
   "type": "minecraft:crafting_shaped",
   "pattern": [
     " W ",
@@ -17,7 +17,7 @@
     }
   },
   "result": {
-    "id": "caravan:caravan_tent",
+    "item": "caravan:caravan_tent",
     "count": 1
   }
 }

@@ -50,7 +50,8 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
-import net.neoforged.neoforge.items.IItemHandler;
+import net.minecraftforge.common.capabilities.ForgeCapabilities;
+import net.minecraftforge.items.IItemHandler;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -102,6 +103,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     private static final int TRADE_WAIT_TICKS = 80;
     /** 自定义状态处理器的 tick 间隔（即“每 20 游戏刻减 10 格”的节拍）。 */
     private static final int STATE_TICK = 20;
+
     /**
      * 商队领袖自定义状态。
      */
@@ -325,9 +327,9 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         lastAgilityLevel = agility;
         // 与 minecolonies 快递员共用的修饰符 ID：重复添加时自动替换旧值。
         final AttributeModifier modifier = new AttributeModifier(
-            CitizenConstants.SKILL_BONUS_ADD_NAME,
+            CitizenConstants.SKILL_BONUS_ADD,
             agility * 0.003D,
-            AttributeModifier.Operation.ADD_VALUE);
+            AttributeModifier.Operation.ADDITION);
         AttributeModifierUtils.addModifier(worker, modifier, Attributes.MOVEMENT_SPEED);
     }
 
@@ -637,7 +639,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             {
                 return count;
             }
-            final IItemHandler hut = building.getItemHandlerCap((Direction) null);
+            final IItemHandler hut = building.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
             if (hut != null)
             {
                 for (int slot = 0; slot < hut.getSlots(); slot++)
@@ -676,7 +678,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         {
             return;
         }
-        final IItemHandler hut = building.getItemHandlerCap((Direction) null);
+        final IItemHandler hut = building.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
         if (hut == null)
         {
             return;
@@ -741,7 +743,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         {
             return;
         }
-        final IItemHandler hut = building.getItemHandlerCap((Direction) null);
+        final IItemHandler hut = building.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
         if (hut == null)
         {
             return;
@@ -921,7 +923,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         {
             return 0;
         }
-        final IItemHandler hut = building.getItemHandlerCap((Direction) null);
+        final IItemHandler hut = building.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
         if (hut == null)
         {
             return 0;
@@ -965,7 +967,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
 
     private int countTentsInHut()
     {
-        final IItemHandler hut = building.getItemHandlerCap((Direction) null);
+        final IItemHandler hut = building.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
         if (hut == null)
         {
             return 0;
@@ -1033,7 +1035,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         int count = countTentsInCaravan();
         // 读取小屋容器不需要靠近（只有提取才需要），确保出发条件检测
         // 覆盖 领袖背包 + 成员背包 + 小屋存储 三处。
-        final IItemHandler hut = building.getItemHandlerCap((Direction) null);
+        final IItemHandler hut = building.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
         if (hut != null)
         {
             for (int slot = 0; slot < hut.getSlots(); slot++)
@@ -1076,7 +1078,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             // 无成员 / 成员背包均满 → 移到小屋存储。
             if (canAccessHutStorage())
             {
-                final IItemHandler hut = building.getItemHandlerCap((Direction) null);
+                final IItemHandler hut = building.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
                 if (hut != null)
                 {
                     final ItemStack moved = inventory.extractItem(slot, stack.getCount(), false);
@@ -1424,7 +1426,16 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         try
         {
             final Class<?> configClass = Class.forName(PATHING_EDITION_CONFIG_CLASS);
-            final java.lang.reflect.Field field = configClass.getField("maxSaturation");
+            java.lang.reflect.Field field;
+            try
+            {
+                field = configClass.getField("maxSaturation");
+            }
+            catch (final NoSuchFieldException legacyName)
+            {
+                // 1.20.1 的 ColonyPathingEdition 使用全大写字段名。
+                field = configClass.getField("MAX_SATURATION");
+            }
             final Object value = field.get(null);
             if (value instanceof Number number)
             {
@@ -1438,10 +1449,6 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
                     return number.doubleValue();
                 }
             }
-            if (value instanceof net.neoforged.neoforge.common.ModConfigSpec.DoubleValue configValue)
-            {
-                return configValue.get();
-            }
         }
         catch (final Throwable ignored)
         {
@@ -1454,7 +1461,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     {
         try
         {
-            return net.neoforged.fml.ModList.get().isLoaded(PATHING_EDITION_MODID);
+            return net.minecraftforge.fml.ModList.get().isLoaded(PATHING_EDITION_MODID);
         }
         catch (final Throwable ignored)
         {
@@ -2198,7 +2205,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     /** 小屋存储中该物品的数量（取货机制确认用）。 */
     private int countInHut(final ItemStack cost)
     {
-        final IItemHandler hut = building.getItemHandlerCap((Direction) null);
+        final IItemHandler hut = building.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
         if (hut == null)
         {
             return 0;
@@ -2414,11 +2421,11 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         final TradeOfferData offerData = module.getOffer(offer.offerIndex());
         final int xp = offerData != null ? offerData.xp() : 5;
 
-        final Entity entity = world.getEntity(offer.villagerId());
+        final Entity entity = ((ServerLevel) world).getEntity(offer.villagerId());
         if (entity instanceof Villager villager)
         {
             CaravanTradeModule.applyXpToLoadedVillager(villager, xp);
-            module.addVillagerTrades(villager, world);
+            module.addVillagerTrades(villager, (ServerLevel) world);
         }
         else
         {
@@ -2517,7 +2524,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         }
         // 与交易品一样要求先到达小屋方块附近。
         extractTentsFromHut();
-        final IItemHandler hut = building.getItemHandlerCap((Direction) null);
+        final IItemHandler hut = building.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
         if (hut == null)
         {
             return;
@@ -3370,7 +3377,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         {
             return;
         }
-        final IItemHandler hutHandler = building.getItemHandlerCap((Direction) null);
+        final IItemHandler hutHandler = building.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
         if (hutHandler == null)
         {
             return;

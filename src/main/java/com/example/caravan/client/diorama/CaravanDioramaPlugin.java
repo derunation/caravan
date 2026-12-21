@@ -21,9 +21,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.Entity;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.neoforge.client.event.ClientTickEvent;
-import net.neoforged.neoforge.common.NeoForge;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 import java.util.List;
 
@@ -72,13 +72,17 @@ public final class CaravanDioramaPlugin implements DioramaAddon
     public void onReady(final DioramaApi dioramaApi)
     {
         api = dioramaApi;
-        NeoForge.EVENT_BUS.register(CaravanDioramaPlugin.class);
+        MinecraftForge.EVENT_BUS.register(CaravanDioramaPlugin.class);
         CaravanMod.LOGGER.info("Diorama caravan overlay registered");
     }
 
     @SubscribeEvent
-    public static void onClientTick(final ClientTickEvent.Post event)
+    public static void onClientTick(final TickEvent.ClientTickEvent event)
     {
+        if (event.phase != TickEvent.Phase.END)
+        {
+            return;
+        }
         if (api == null)
         {
             return;

@@ -84,7 +84,7 @@ public class WindowCaravanTradeList extends AbstractModuleWindow<CaravanTradeLis
 
     public WindowCaravanTradeList(final IBuildingView buildingView, final CaravanTradeListModuleView moduleView)
     {
-        super(moduleView, ResourceLocation.fromNamespaceAndPath(CaravanMod.MODID, "gui/layouthuts/layoutcaravantrades.xml"));
+        super(moduleView, new ResourceLocation(CaravanMod.MODID, "gui/layouthuts/layoutcaravantrades.xml"));
         this.villagerList = findPaneOfTypeByID(LIST_VILLAGERS, ScrollingList.class);
         this.tradeList = findPaneOfTypeByID(LIST_TRADES, ScrollingList.class);
         findPaneOfTypeByID(BUTTON_BACK, Button.class).setHandler(button -> backToVillagers());
@@ -494,7 +494,7 @@ public class WindowCaravanTradeList extends AbstractModuleWindow<CaravanTradeLis
             {
                 return List.of();
             }
-            final VillagerProfession profession = BuiltInRegistries.VILLAGER_PROFESSION.get(ResourceLocation.parse(professionId));
+            final VillagerProfession profession = BuiltInRegistries.VILLAGER_PROFESSION.get(new ResourceLocation(professionId));
             villager.setVillagerData(new VillagerData(VillagerType.PLAINS, profession, level));
             final MerchantOffers offers = new MerchantOffers();
             final ItemListing[] listings = CaravanTradeModule.tradePoolFor(villager, level);

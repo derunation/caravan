@@ -66,13 +66,13 @@ public abstract class CitizenWindowUtilsMixin
         final Text text = window.findPaneOfTypeByID(textId, Text.class);
         if (text != null)
         {
-            text.setText(Component.translatableEscape(
+            text.setText(Component.translatable(
                 "com.minecolonies.coremod.gui.citizen.job.skills." + skillName).append(suffix));
         }
         final Image image = window.findPaneOfTypeByID(imageId, Image.class);
         if (image != null)
         {
-            image.setImage(ResourceLocation.parse(
+            image.setImage(new ResourceLocation(
                 "minecolonies:textures/entity/skills/small/" + skillName + ".png"), false);
         }
     }

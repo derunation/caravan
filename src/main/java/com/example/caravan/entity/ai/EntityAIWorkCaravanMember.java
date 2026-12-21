@@ -275,9 +275,9 @@ public class EntityAIWorkCaravanMember extends AbstractEntityAIBasic<JobCaravanM
         }
         lastAgilityLevel = agility;
         final AttributeModifier modifier = new AttributeModifier(
-            CitizenConstants.SKILL_BONUS_ADD_NAME,
+            CitizenConstants.SKILL_BONUS_ADD,
             agility * 0.003D,
-            AttributeModifier.Operation.ADD_VALUE);
+            AttributeModifier.Operation.ADDITION);
         AttributeModifierUtils.addModifier(worker, modifier, Attributes.MOVEMENT_SPEED);
     }
 }

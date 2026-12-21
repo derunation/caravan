@@ -1,6 +1,7 @@
 plugins {
     id 'java'
-    id 'net.neoforged.moddev' version '1.0.23'
+    id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+    id 'org.spongepowered.mixin' version '0.7.38'
 }
 
 version = '1.0.7'
@@ -11,48 +12,52 @@ base {
 }
 
 tasks.named('jar') {
-    archiveFileName = "caravan-${project.version}-1.21.1-neoforge.jar"
+    archiveFileName = "caravan-${project.version}-1.20.1-forge.jar"
 }
 
-java {
-    toolchain {
-        languageVersion = JavaLanguageVersion.of(21)
-    }
-}
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
-neoForge {
-    version = '21.1.107'
+minecraft {
+    mappings channel: 'official', version: '1.20.1'
 
     runs {
         client {
-            client()
+            workingDirectory project.file('run')
         }
         server {
-            server()
-        }
-    }
-
-    mods {
-        caravan {
-            sourceSet sourceSets.main
+            workingDirectory project.file('run')
         }
     }
 }
 
 repositories {
-    maven { url = 'https://ldtteam.jfrog.io/ldtteam/modding' }
     mavenCentral()
+    maven { url = 'https://maven.minecraftforge.net/' }
+    maven { url = 'https://ldtteam.jfrog.io/ldtteam/modding' }
+}
+
+sourceSets {
+    main {
+        java {
+            // JourneyMap 1.20.1 API is not available in the target instance; the plugin is
+            // optional and will be re-enabled once the 1.20.1 API jar is provided.
+            exclude 'com/example/caravan/client/journeymap/**'
+        }
+    }
+}
+
+mixin {
+    config 'caravan.mixins.json'
 }
 
 dependencies {
-    // Optional integration jars live in the game instance's mods folder, whose file
-    // names carry version numbers that change on every mod update. Resolve them by
-    // glob instead of a fixed path so an instance update no longer silently drops
-    // them from the compile classpath (which breaks compilation of the optional
-    // Waystones / EclipticSeasons integration code).
-    def instanceMods = new File('F:/MC/Instances/Rome1.21.1/mods')
+    minecraft 'net.minecraftforge:forge:1.20.1-47.4.28'
+
+    // Optional/companion mods are resolved from the 1.20.1 game instance's mods folder.
+    def instanceMods = new File('F:/MC/Instances/1.20.1/mods')
     def resolveModJar = { String pattern ->
-        if (!instanceMods.exists()) {
+        if (!instanceMods.exists())
+        {
             return null
         }
         def matches = instanceMods.listFiles({ File f ->
@@ -62,63 +67,30 @@ dependencies {
             ? null
             : matches.sort { a, b -> a.name <=> b.name }.last()
     }
-
-    // MineColonies 1.21.1 is not published on a public Maven, so the local
-    // distribution jar (in the sibling "参考" reference folder) is used for compilation.
-    implementation files(rootProject.file('../参考/minecolonies-1.1.1285-1.21.1.jar'))
-
-    // Structurize / BlockUI come from the LDT Team Maven.
-    // JEI is excluded: the LDT Maven only hosts an old JEI build, and MineColonies
-    // requires a newer one. JEI is optional for both MineColonies and this mod.
-    // Prefer the reference Structurize jar kept next to the project (same pattern as
-    // the MineColonies reference jar above) so the build no longer depends on an
-    // absolute path inside one machine's game instance. NOTE: the declared runtime
-    // floor in neoforge.mods.toml is [1.0.810-1.21.1-snapshot,) - compiling against a
-    // newer Structurize is fine because this mod references no structurize classes.
-    def referenceStructurize = rootProject.file('../参考/structurize-1.0.832-1.21.1.jar')
-    if (referenceStructurize.exists()) {
-        implementation files(referenceStructurize)
-    } else {
-        implementation("com.ldtteam:structurize:1.21.1-1.0.746-beta") {
-            exclude group: 'mezz.jei'
+    def addCompileMod = { String pattern ->
+        def jar = resolveModJar(pattern)
+        if (jar != null)
+        {
+            dependencies.add('implementation', files(jar))
+        }
+        else
+        {
+            logger.warn("1.20.1 mod jar not found for pattern: {}", pattern)
         }
     }
-    implementation("com.ldtteam:blockui:1.21.1-1.0.182-beta") {
-        exclude group: 'mezz.jei'
-    }
-    // domum_ornamentum is a runtime-scoped dependency of structurize, but the
-    // colony building tile entity hierarchy references its classes, so it must
-    // also be on the compile classpath.
-    implementation("com.ldtteam:domum-ornamentum:1.21.1-1.0.200-BETA") {
-        exclude group: 'mezz.jei'
-    }
-    // Waystones（仅编译期 + 运行期可选）：交易列表页面把目标位置 100 格内的
-    // Waystone 名称作为“距离”显示；未安装 Waystones 时自动降级为距离数字。
-    def waystonesJar = resolveModJar('waystones-neoforge-.*\\.jar')
-    if (waystonesJar != null) {
-        implementation files(waystonesJar)
-    }
-    // Waystones 的方块实体类依赖 Balm API（同实例 mods 文件夹内）。
-    def balmJar = resolveModJar('balm-neoforge-.*\\.jar')
-    if (balmJar != null) {
-        implementation files(balmJar)
-    }
-    // JourneyMap API（从实例的 journeymap jar 中提取的嵌套 API jar，编译期使用；
-    // 未安装 JourneyMap 时插件类不会被加载，功能自动停用）。
-    def journeyMapApiJar = file('libs/journeymap-api-neoforge-2.0.0-1.21.1.jar')
-    if (journeyMapApiJar.exists()) {
-        implementation files(journeyMapApiJar)
-    }
-    // EclipticSeasons（仅编译期 + 运行期可选）：按季节动态修改白天长度，
-    // 商队夜间赶路的“日落时刻”使用其 API 计算（未安装时回退原版日落 12000）。
-    def eclipticSeasonsJar = resolveModJar('eclipticseasons-.*neoforge-.*\\.jar')
-    if (eclipticSeasonsJar != null) {
-        implementation files(eclipticSeasonsJar)
-    }
-    // Diorama（仅编译期 + 运行期可选，客户端）：商队位置显示在 Diorama 地图上。
-    // 未安装 Diorama 时 @DioramaEntrypoint 类不会被扫描/加载，功能自动停用。
-    def dioramaJar = resolveModJar('diorama-.*neoforge-.*\\.jar')
-    if (dioramaJar != null) {
+
+    addCompileMod('minecolonies-1\\.20\\.1-.*\\.jar')
+    addCompileMod('structurize-1\\.20\\.1-.*\\.jar')
+    addCompileMod('blockui-1\\.20\\.1-.*\\.jar')
+    addCompileMod('domum_ornamentum-1\\.20\\.1-.*\\.jar')
+    addCompileMod('waystones-forge-1\\.20\\.1-.*\\.jar')
+    addCompileMod('balm-forge-1\\.20\\.1-.*\\.jar')
+    addCompileMod('ecliptic-seasons-1\\.20\\.1-forge-.*\\.jar')
+    addCompileMod('colonypathingedition-.*\\.jar')
+
+    def dioramaJar = resolveModJar('diorama-.*forge-1\\.20\\.1\\.jar')
+    if (dioramaJar != null)
+    {
         compileOnly files(dioramaJar)
     }
 }

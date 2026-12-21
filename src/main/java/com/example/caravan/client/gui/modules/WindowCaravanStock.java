@@ -21,7 +21,7 @@ public class WindowCaravanStock extends AbstractModuleWindow<CaravanStockModuleV
 
     public WindowCaravanStock(final IBuildingView buildingView, final CaravanStockModuleView moduleView)
     {
-        super(moduleView, ResourceLocation.fromNamespaceAndPath(CaravanMod.MODID, "gui/layouthuts/layoutcaravanstock.xml"));
+        super(moduleView, new ResourceLocation(CaravanMod.MODID, "gui/layouthuts/layoutcaravanstock.xml"));
     }
 
     @Override

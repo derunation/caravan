@@ -20,7 +20,7 @@ public class WindowCaravanSettings extends AbstractModuleWindow<CaravanSettingsM
 
     public WindowCaravanSettings(final IBuildingView buildingView, final CaravanSettingsModuleView moduleView)
     {
-        super(moduleView, ResourceLocation.fromNamespaceAndPath(CaravanMod.MODID, "gui/layouthuts/layoutcaravansettings.xml"));
+        super(moduleView, new ResourceLocation(CaravanMod.MODID, "gui/layouthuts/layoutcaravansettings.xml"));
         registerButton(BUTTON_GET_TOOL, this::getToolClicked);
     }
 
