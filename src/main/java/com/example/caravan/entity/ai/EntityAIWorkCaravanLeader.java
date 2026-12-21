@@ -48,6 +48,8 @@ import net.minecraft.world.entity.npc.VillagerData;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.neoforged.neoforge.items.IItemHandler;
 
 import java.util.ArrayList;
@@ -100,6 +102,11 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     private static final int TRADE_WAIT_TICKS = 80;
     /** 自定义状态处理器的 tick 间隔（即“每 20 游戏刻减 10 格”的节拍）。 */
     private static final int STATE_TICK = 20;
+    /** 寻路探针的重复输出间隔（游戏刻）：首次/结果变化立即输出，否则每 5 秒一次。 */
+    private static final int PATH_PROBE_INTERVAL = 100;
+    /** 寻路探针上次输出的阶段/目标/结果键与累计刻数，避免每 tick 刷屏。 */
+    private String pathProbeKey = "";
+    private int pathProbeTicks;
 
     /**
      * 商队领袖自定义状态。
@@ -162,6 +169,8 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     /**
      *  防止在回归瞬间立即现形。 */
     private int revealDelayTicks;
+    /** 中途穿越殖民地时改用“先回小屋、再从固定边界点重新出发”的绕行标记（临时，不持久化）。 */
+    private boolean midTripHutDetour;
     private boolean guardsWereInCombat;
     private IToken<?> torchRequestToken;
     private int torchConsumedTotal;
@@ -332,7 +341,9 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     private IAIState goToHut()
     {
         job.setDisplayPhase(JobCaravanLeader.AwayPhase.RETURNING);
-        if (walkToBuilding())
+        final boolean reached = walkToBuilding();
+        probePathState("GOTO_HUT->HUT", building.getPosition(), reached);
+        if (reached)
         {
             return AIWorkerState.IDLE;
         }
@@ -1665,7 +1676,8 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
 
         if (!canAccessHutStorage())
         {
-            walkToBuilding();
+            final boolean reachedHut = walkToBuilding();
+            probePathState("PREPARE->HUT", building.getPosition(), reachedHut);
             return CaravanState.PREPARE;
         }
 
@@ -1807,7 +1819,9 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         if (colony.isCoordInColony(world, target))
         {
             // 目标在殖民地内：不消失，走到工作方块旁完成交易。
-            if (!walkToUnSafePos(target))
+            final boolean reached = walkToUnSafePos(target);
+            probePathState("DEPART->IN_COLONY_TRADE", target, reached);
+            if (!reached)
             {
                 return CaravanState.DEPART;
             }
@@ -1815,9 +1829,11 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         return CaravanState.TRADE;
         }
 
-        // 目标在殖民地外：先走到离目标最近的殖民地边界点。
+        // 目标在殖民地外：从当前位置朝目标方向走到边界的可站立点。
         final BlockPos border = borderPointTowards(target);
-        if (!walkToUnSafePos(border))
+        final boolean reached = walkToUnSafePos(border);
+        probePathState("DEPART->BORDER(trade=" + target.toShortString() + ")", border, reached);
+        if (!reached)
         {
             return CaravanState.DEPART;
         }
@@ -2822,47 +2838,34 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     }
 
     /**
-     * <ul>
-     *   <li>首次进入：传送到入口 A 并取消隐形；</li>
-     *   <li>步行中：寻路到出口 B；</li>
-     *   <li>到达 B：保存补给、重新隐形，调用 job.finishColonyWalk() 续接去程倒数。</li>
-     * </ul>
+     * 中途穿越殖民地：不再让领袖在入口 A 与出口 B 之间直接横穿殖民地。
+     * 改为先在入口 A 现形并导航回商队小屋；到达小屋后由 RETURN→DEPART 重新
+     * 从小屋出发，前往“小屋→下一个目标”连线上的固定边界点，避免在复杂殖民地
+     * 中从一个任意入口寻路到另一个任意出口。
      */
     private IAIState walkThroughColony()
     {
-        final BlockPos exit = job.getAwayColonyExit();
-        if (exit == null)
-        {
-            job.finishColonyWalk();
-            return CaravanState.AWAY;
-        }
-        if (worker.isInvisible())
-        {
-            // 首次：在入口 A 现身（传送过去，A 位于殖民地内）。
-            final BlockPos entry = job.getAwayColonyEntry();
-            if (entry != null)
-            {
-                worker.teleportTo(
-                    entry.getX() + 0.5,
-                    worker.blockPosition().getY(),
-                    entry.getZ() + 0.5);
-                syncMembersTo(entry, false);
-            }
-            worker.getNavigation().stop();
-            colonyWalkTicks = 0;
-            worker.setInvisible(false);
-            setSimulationInvulnerable(false);
-            return CaravanState.AWAY;
-        }
-        // 导致全员卡在殖民地边界、GUI 去程距离停止减少。
-        colonyWalkTicks += STATE_TICK;
-        if (colonyWalkTicks < COLONY_WALK_TIMEOUT && !walkToUnSafePos(exit))
-        {
-            return CaravanState.AWAY;
-        }
-        // 到达出口 B：重新消失并继续模拟。
-        revanish();
-        return CaravanState.AWAY;
+        final BlockPos entry = job.getAwayColonyEntry();
+        final BlockPos entrySurface = entry != null ? standableSurfaceAt(entry.getX(), entry.getZ()) : null;
+        final BlockPos appear = entrySurface != null ? entrySurface
+            : (entry != null ? entry : worker.blockPosition());
+        job.reappear(); // 离开 AWAY 模拟：away=false、显示阶段 RETURNING
+        worker.teleportTo(appear.getX() + 0.5D, appear.getY(), appear.getZ() + 0.5D);
+        worker.getNavigation().stop();
+        worker.setInvisible(false);
+        setSimulationInvulnerable(false);
+        syncMembersTo(appear, false);
+        // away=false 后 countInInventory 不再统计 job.results：先把交易成果放回背包，
+        // 再清空 results，避免最终回小屋时重复入库。
+        restoreSuppliesAndResults();
+        job.getResults().clear();
+        revealDelayTicks = 0;
+        midTripHutDetour = true;
+        building.markDirty();
+        CaravanMod.LOGGER.info(
+            "CaravanPathProbe: mid-trip crossing -> hut detour entry={} appear={} trip={}",
+            entry != null ? entry.toShortString() : "null", appear.toShortString(), job.getTrip().size());
+        return CaravanState.RETURN;
     }
 
     /**
@@ -3080,9 +3083,23 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             waitForGuardsIdle();
             return CaravanState.RETURN;
         }
-        if (!walkToBuilding())
+        final boolean reachedHut = walkToBuilding();
+        probePathState("RETURN->HUT", building.getPosition(), reachedHut);
+        if (!reachedHut)
         {
             return CaravanState.RETURN;
+        }
+        if (midTripHutDetour)
+        {
+            midTripHutDetour = false;
+            if (job.hasPendingTripTrades() && hasAnyCaravanSpace())
+            {
+                CaravanMod.LOGGER.info(
+                    "CaravanPathProbe: mid-trip hut detour reached hut; departing again from hut; trip={}",
+                    job.getTrip().size());
+                return CaravanState.DEPART;
+            }
+            // 没有剩余可执行交易时，继续走正常回收入库流程。
         }
 
         // （参考快递员在仓库卸货：逐槽转移，放不下的保留原处），
@@ -3094,6 +3111,8 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         // 有对应【按需】交易则重新接入（创建售出物子请求），否则保持下放。
         if (tradeModule != null)
         {
+            // 成功交易归来：先主动清理残留/无头制作请求，再重新接入按需请求。
+            tradeModule.cleanupAfterTripReturn();
             tradeModule.recheckReleasedRequestsAfterReturn();
         }
         // 请求——否则快递员会把小屋里的按需成果取走，导致小屋目标物永远凑不齐。
@@ -3226,36 +3245,135 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     }
 
     /**
-     * 从殖民地中心沿目标方向逐步向外扫描，返回最后一个仍属于殖民地领地的位置。
-     * 领地为区块归属集合，边界变化时此处每次按需重新计算。
+     * 寻路探针：记录阶段、结果、当前位置、目标点、地表高度、领地归属和导航状态。
+     * 首次出现新的阶段/目标/结果立即记录；同一状态每 5 秒记录一次；结果变化也会立即记录。
+     * 仅写日志，不改变寻路行为。
+     */
+    private void probePathState(final String phase, final BlockPos goal, final boolean reached)
+    {
+        if (goal == null)
+        {
+            return;
+        }
+        final String key = phase + "|" + goal.asLong() + "|" + reached;
+        boolean logNow = !key.equals(pathProbeKey);
+        if (logNow)
+        {
+            pathProbeKey = key;
+            pathProbeTicks = 0;
+        }
+        else
+        {
+            pathProbeTicks += STATE_TICK;
+            if (pathProbeTicks >= PATH_PROBE_INTERVAL)
+            {
+                pathProbeTicks = 0;
+                logNow = true;
+            }
+        }
+        if (!logNow)
+        {
+            return;
+        }
+        final BlockPos pos = worker.blockPosition();
+        final int dist = (int) Math.round(Math.sqrt(pos.distSqr(goal)));
+        final int surfaceY = world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, goal.getX(), goal.getZ());
+        CaravanMod.LOGGER.info(
+            "CaravanPathProbe: phase={} reached={} pos={} goal={} goalY={} surfaceY={} dist={} inColony={} navDone={} hasPath={} away={} awayPhase={} trip={}",
+            phase, reached, pos.toShortString(), goal.toShortString(), goal.getY(), surfaceY, dist,
+            job.getColony().isCoordInColony(world, goal), worker.getNavigation().isDone(),
+            worker.getNavigation().getPath() != null,
+            job.isAway(), job.getAwayPhase(), job.getTrip().size());
+    }
+
+    /**
+     * 从商队小屋沿目标方向扫描，返回最后一个仍属于殖民地领地的位置，
+     * 并把 Y 落到该列可站立的地表（必要时沿射线向殖民地内回退几格找可站立列）。
+     *
+     * <p>旧实现从殖民地中心出发，且 Y 使用领袖当前高度；在较大/不规则殖民地中，
+     * 中心射线与“当前位置→目标”射线离开领地的位置可能相差几十格，边界地面也常比
+     * 小屋低 10 格以上。walkToUnSafePos 的三维到达判定（≤4 格）因此永远不成立，
+     * 领袖会一直滞留 DEPART。这里同时修正射线起点与 Y。</p>
      */
     private BlockPos borderPointTowards(final BlockPos target)
     {
-        final BlockPos center = job.getColony().getCenter();
-        final double dx = target.getX() - center.getX();
-        final double dz = target.getZ() - center.getZ();
+        // 必须以固定的商队小屋为射线起点：若用每 tick 变化的 worker 位置，目标点会
+        // 随领袖移动而漂移，导致每 tick 重算一个不同的边界点并在两点间来回走。
+        final BlockPos origin = building.getPosition();
+        final double dx = target.getX() - origin.getX();
+        final double dz = target.getZ() - origin.getZ();
         final double length = Math.sqrt(dx * dx + dz * dz);
         if (length < 1.0)
         {
-            return center;
+            return origin;
         }
         final double nx = dx / length;
         final double nz = dz / length;
-        BlockPos inside = center;
-        // 逐步向外扫描（步长 2 格），直到离开殖民地领地为止（上限 512 格）。
-        for (int step = 1; step <= 512; step += 2)
+        final IColony colony = job.getColony();
+        BlockPos lastInside = origin;
+        // 从当前位置以 1 格步长扫描，直到离开殖民地领地为止。
+        for (double step = 1.0D; step <= length; step += 1.0D)
         {
             final BlockPos probe = new BlockPos(
-                center.getX() + (int) Math.round(nx * step),
-                worker.blockPosition().getY(),
-                center.getZ() + (int) Math.round(nz * step));
-            if (!job.getColony().isCoordInColony(world, probe))
+                (int) Math.round(origin.getX() + nx * step),
+                origin.getY(),
+                (int) Math.round(origin.getZ() + nz * step));
+            if (!colony.isCoordInColony(world, probe))
             {
                 break;
             }
-            inside = probe;
+            lastInside = probe;
         }
-        return inside;
+        // 边界点可能在建筑、树冠或水面上：沿射线向殖民地内侧回退最多 32 格，
+        // 找第一个可站立（上方两格无碰撞、下方有坚固支撑面、无流体）的列。
+        final int maxBackoff = (int) Math.min(32.0D, length);
+        for (int back = 0; back <= maxBackoff; back += 2)
+        {
+            final int px = lastInside.getX() - (int) Math.round(nx * back);
+            final int pz = lastInside.getZ() - (int) Math.round(nz * back);
+            if (!colony.isCoordInColony(world, new BlockPos(px, origin.getY(), pz)))
+            {
+                continue;
+            }
+            final BlockPos surface = standableSurfaceAt(px, pz);
+            if (surface != null)
+            {
+                return surface;
+            }
+        }
+        // 最后兜底：至少把 Y 放到该列地表高度，避免返回一个悬空目标。
+        final int fallbackY = world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+            lastInside.getX(), lastInside.getZ());
+        return new BlockPos(lastInside.getX(), fallbackY, lastInside.getZ());
+    }
+
+    /**
+     * 返回 (x,z) 列上最高的可站立脚部位置；找不到可站立列时返回 null。
+     */
+    private BlockPos standableSurfaceAt(final int x, final int z)
+    {
+        final int surfaceY = world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+        final BlockPos feet = new BlockPos(x, surfaceY, z);
+        final BlockPos below = feet.below();
+        final BlockState belowState = world.getBlockState(below);
+        final BlockState feetState = world.getBlockState(feet);
+        final BlockState headState = world.getBlockState(feet.above());
+        if (belowState.isAir() || !belowState.isFaceSturdy(world, below, Direction.UP))
+        {
+            return null;
+        }
+        if (!belowState.getFluidState().isEmpty()
+            || !feetState.getFluidState().isEmpty()
+            || !headState.getFluidState().isEmpty())
+        {
+            return null;
+        }
+        if (!feetState.getCollisionShape(world, feet).isEmpty()
+            || !headState.getCollisionShape(world, feet.above()).isEmpty())
+        {
+            return null;
+        }
+        return feet;
     }
 
     /** 从背包扣除交易成本（模拟支付）。 */

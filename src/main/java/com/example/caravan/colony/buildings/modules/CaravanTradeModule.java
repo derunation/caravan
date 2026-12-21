@@ -150,6 +150,9 @@ public class CaravanTradeModule extends AbstractBuildingModule
      *  token → 剩余冷却殖民地刻；冷却期内不再尝试（防止工匠抢回后每殖民地刻死循环），
      *  冷却结束后允许再次尝试。 */
     private final Map<IToken<?>, Integer> takeOverCooldowns = new HashMap<>();
+    /** 无头制作请求的定期扫描节流（殖民地刻，20 刻 = 1 秒）。 */
+    private int orphanScanTicks;
+    private static final int ORPHAN_SCAN_INTERVAL = 60;
 
     /**
      * 单个按需请求的需求记录（公开供 resolver 生成后续送达请求）。
@@ -1640,6 +1643,10 @@ public class CaravanTradeModule extends AbstractBuildingModule
             final IRequest<?> marker = manager.getRequestForToken(markerToken);
             if (marker != null)
             {
+                final OnDemandEntry markerDemand = onDemandRequests.values().stream()
+                    .filter(entry -> markerToken.equals(entry.tradeMarker()))
+                    .findFirst().orElse(null);
+                int cancelledForeign = 0;
                 // M 完成后可能被系统清理（cleanRequestData），若 S 仍挂在 M 下，
                 // S 之后完成时 onChildRequestCancelled 会因父请求（M）已消失而 NPE。
                 for (final IToken<?> child : new ArrayList<>(marker.getChildren()))
@@ -1647,6 +1654,16 @@ public class CaravanTradeModule extends AbstractBuildingModule
                     try
                     {
                         final IRequest<?> childRequest = manager.getRequestForToken(child);
+                        // M 下除商队自己的 S 请求外，任何制作链子请求都应取消而不是简单解除父子，
+                        // 否则它们会变成无头请求并继续占用工匠。
+                        if (childRequest != null
+                            && markerDemand != null
+                            && !markerDemand.sellableRequests().contains(child))
+                        {
+                            cancelChainRequest(manager, child);
+                            cancelledForeign++;
+                            continue;
+                        }
                         if (childRequest != null)
                         {
                             childRequest.setParent(null);
@@ -1657,6 +1674,12 @@ public class CaravanTradeModule extends AbstractBuildingModule
                     {
                         // 子请求可能已清理。
                     }
+                }
+                if (cancelledForeign > 0)
+                {
+                    com.example.caravan.CaravanMod.LOGGER.info(
+                        "CaravanCleanup: completeTradeMarker {} cancelledForeignChildren={}",
+                        String.valueOf(markerToken), cancelledForeign);
                 }
                 // 完成/取消流程会遍历父请求 children，提前移除可避免失效 token 残留。
                 try
@@ -2229,9 +2252,11 @@ public class CaravanTradeModule extends AbstractBuildingModule
                 manager.updateRequestState(token, RequestState.CANCELLED);
             }
         }
-        catch (final Exception ignored)
+        catch (final Exception ex)
         {
-            // 令牌可能已失效。
+            // 不再完全吞掉取消链路的异常：记录令牌，便于确认清理是否失败。
+            com.example.caravan.CaravanMod.LOGGER.warn(
+                "CaravanCleanup: cancelChainRequest failed token={}", String.valueOf(token), ex);
         }
     }
 
@@ -2344,6 +2369,16 @@ public class CaravanTradeModule extends AbstractBuildingModule
         // （children 非空 → IllegalArgumentException），导致完成流程中断、
         // 主请求无法注销。这里每殖民地刻取消并解除全部非商队创建的子请求。
         cleanForeignChildren(colony.getRequestManager());
+        // 即使 onDemandRequests 在重载后尚未重建，也直接按 CaravanTradeRequestable
+        // 标记请求扫描一次其子请求，确保当前存档已有的残留制作链能被清掉。
+        cleanForeignChildrenOfCaravanMarkers(colony.getRequestManager());
+        // 定期主动检索可能占用工匠的无头制作请求；商队归来时还会立即扫描一次。
+        orphanScanTicks++;
+        if (orphanScanTicks >= ORPHAN_SCAN_INTERVAL)
+        {
+            orphanScanTicks = 0;
+            cleanupOrphanedCraftingRequests(colony.getRequestManager(), "PERIODIC");
+        }
         scanCraftingTakeOvers(colony.getRequestManager());
         if (!takeOverCooldowns.isEmpty())
         {
@@ -2879,10 +2914,13 @@ public class CaravanTradeModule extends AbstractBuildingModule
     }
 
     /**
-     * 【非商队小屋创建】的子请求（工匠重新接单生成的配方/原料残留）——
-     * cancelChainRequest 会先解除父子关系再取消（不触发父请求 reassign），
-     * 确保主请求 children 只保留商队自己的 M/S，完成流程不会因残留子请求
-     * 触发 reassign 异常而卡死。
+     * 清理【非商队小屋创建】的子请求（工匠重新接单生成的配方/原料残留）：
+     * <ul>
+     *   <li>主请求 children 中除商队 M 节点和 S 节点外的一律取消；</li>
+     *   <li>M 节点 children 中除 OnDemandEntry.sellableRequests 白名单外的制作链一律取消。</li>
+     * </ul>
+     * 旧实现只检查主请求的直接 children，挂在 M 节点下的制作子请求会被漏掉。
+     * cancelChainRequest 会先解除父子关系再取消，不触发父请求 reassign。
      */
     private void cleanForeignChildren(final IRequestManager manager)
     {
@@ -2893,33 +2931,80 @@ public class CaravanTradeModule extends AbstractBuildingModule
             {
                 return;
             }
-            for (final IToken<?> token : new ArrayList<>(onDemandRequests.keySet()))
+            int checkedChildren = 0;
+            int cancelledFromMain = 0;
+            int cancelledFromMarker = 0;
+            int removedStaleTokens = 0;
+            for (final Map.Entry<IToken<?>, OnDemandEntry> tracked : new ArrayList<>(onDemandRequests.entrySet()))
             {
-                final IRequest<?> main = manager.getRequestForToken(token);
-                if (main == null)
+                final OnDemandEntry demand = tracked.getValue();
+                final IRequest<?> main = manager.getRequestForToken(tracked.getKey());
+                if (main != null)
                 {
-                    continue;
-                }
-                for (final IToken<?> child : new ArrayList<>(main.getChildren()))
-                {
-                    final IRequest<?> childRequest = manager.getRequestForToken(child);
-                    if (childRequest == null)
+                    for (final IToken<?> child : new ArrayList<>(main.getChildren()))
                     {
-                        continue;
-                    }
-                    try
-                    {
-                        if (childRequest.getRequester() == null
-                            || !childRequest.getRequester().getLocation()
-                                .getInDimensionLocation().equals(hutPos))
+                        checkedChildren++;
+                        final IRequest<?> childRequest = manager.getRequestForToken(child);
+                        if (childRequest == null)
                         {
-                            cancelChainRequest(manager, child);
+                            // 失效 token 会阻塞 MineColonies 的 children 遍历/重组，直接移除。
+                            try
+                            {
+                                main.removeChild(child);
+                                removedStaleTokens++;
+                            }
+                            catch (final Exception ignored)
+                            {
+                            }
+                            continue;
+                        }
+                        final boolean caravanOwned = child.equals(demand.tradeMarker())
+                            || demand.sellableRequests().contains(child);
+                        if (!caravanOwned)
+                        {
+                            try
+                            {
+                                cancelChainRequest(manager, child);
+                                cancelledFromMain++;
+                            }
+                            catch (final Exception ex)
+                            {
+                                com.example.caravan.CaravanMod.LOGGER.warn(
+                                    "CaravanCleanup: cleaning main child failed main={} child={}",
+                                    String.valueOf(tracked.getKey()), String.valueOf(child), ex);
+                            }
                         }
                     }
-                    catch (final Exception ignored)
+                }
+                // === 关键修复：M 节点（商队交易标记）下被工匠解析方挂上的制作子请求 ===
+                final IToken<?> markerToken = demand.tradeMarker();
+                if (markerToken != null)
+                {
+                    final IRequest<?> marker = manager.getRequestForToken(markerToken);
+                    if (marker != null)
                     {
-                        // 位置不可用时视为非商队子请求清理。
-                        cancelChainRequest(manager, child);
+                        for (final IToken<?> child : new ArrayList<>(marker.getChildren()))
+                        {
+                            checkedChildren++;
+                            final IRequest<?> childRequest = manager.getRequestForToken(child);
+                            if (childRequest == null)
+                            {
+                                try
+                                {
+                                    marker.removeChild(child);
+                                    removedStaleTokens++;
+                                }
+                                catch (final Exception ignored)
+                                {
+                                }
+                                continue;
+                            }
+                            if (!demand.sellableRequests().contains(child))
+                            {
+                                cancelChainRequest(manager, child);
+                                cancelledFromMarker++;
+                            }
+                        }
                     }
                 }
             }
@@ -2940,12 +3025,278 @@ public class CaravanTradeModule extends AbstractBuildingModule
                 if (ancestor != null && onDemandRequests.containsKey(ancestor))
                 {
                     cancelChainRequest(manager, downToken);
+                    cancelledFromMain++;
                 }
             }
+            if (cancelledFromMain + cancelledFromMarker + removedStaleTokens > 0)
+            {
+                com.example.caravan.CaravanMod.LOGGER.info(
+                    "CaravanCleanup: foreignChildren cleaned trackedOnDemand={} checkedChildren={} cancelledFromMain={} cancelledFromMarker={} removedStaleTokens={}",
+                    onDemandRequests.size(), checkedChildren, cancelledFromMain, cancelledFromMarker, removedStaleTokens);
+            }
+        }
+        catch (final Exception ex)
+        {
+            com.example.caravan.CaravanMod.LOGGER.warn("CaravanCleanup: cleanForeignChildren failed", ex);
+        }
+    }
+
+    /**
+     * 不依赖 onDemandRequests 重建状态的兜底清理：直接遍历请求系统，找到所有
+     * 由商队小屋发出、请求类型为 CaravanTradeRequestable 的 M 节点，取消其
+     * 制作子请求（商队自己的 S 节点白名单保留）。
+     * 用于解决重载后跟踪表尚未重建、或旧版本遗留的 M 下制作链。
+     */
+    private int cleanForeignChildrenOfCaravanMarkers(final IRequestManager manager)
+    {
+        int scannedMarkers = 0;
+        int cancelledForeign = 0;
+        int removedStale = 0;
+        try
+        {
+            if (!(manager instanceof IStandardRequestManager standard) || getBuilding() == null)
+            {
+                return 0;
+            }
+            final BlockPos hutPos = getBuilding().getPosition();
+            for (final IRequest<?> request : new ArrayList<>(standard.getRequestIdentitiesDataStore().getIdentities().values()))
+            {
+                if (request == null
+                    || !(request.getRequest() instanceof CaravanTradeRequestable)
+                    || request.getRequester() == null)
+                {
+                    continue;
+                }
+                try
+                {
+                    if (!request.getRequester().getLocation().getInDimensionLocation().equals(hutPos))
+                    {
+                        continue;
+                    }
+                }
+                catch (final Exception ignored)
+                {
+                    continue;
+                }
+                scannedMarkers++;
+                OnDemandEntry demand = null;
+                for (final OnDemandEntry entry : onDemandRequests.values())
+                {
+                    if (request.getId().equals(entry.tradeMarker()))
+                    {
+                        demand = entry;
+                        break;
+                    }
+                }
+                final IRequest<?> marker = manager.getRequestForToken(request.getId());
+                if (marker == null)
+                {
+                    continue;
+                }
+                for (final IToken<?> child : new ArrayList<>(marker.getChildren()))
+                {
+                    final IRequest<?> childRequest = manager.getRequestForToken(child);
+                    if (childRequest == null)
+                    {
+                        try
+                        {
+                            marker.removeChild(child);
+                            removedStale++;
+                        }
+                        catch (final Exception ignored)
+                        {
+                        }
+                        continue;
+                    }
+                    final boolean caravanOwned = demand != null
+                        ? demand.sellableRequests().contains(child)
+                        : isCaravanOwnedRequest(childRequest, hutPos);
+                    if (!caravanOwned)
+                    {
+                        cancelChainRequest(manager, child);
+                        cancelledForeign++;
+                    }
+                }
+            }
+            if (cancelledForeign > 0 || removedStale > 0)
+            {
+                com.example.caravan.CaravanMod.LOGGER.info(
+                    "CaravanCleanup: marker fallback cleaned scannedMarkers={} cancelledForeign={} removedStaleTokens={} trackedOnDemand={}",
+                    scannedMarkers, cancelledForeign, removedStale, onDemandRequests.size());
+            }
+        }
+        catch (final Exception ex)
+        {
+            com.example.caravan.CaravanMod.LOGGER.warn(
+                "CaravanCleanup: marker fallback scan failed scannedMarkers={} cancelledForeign={} removedStale={}",
+                scannedMarkers, cancelledForeign, removedStale, ex);
+        }
+        return cancelledForeign;
+    }
+
+    /**
+     * 商队成功交易归来时调用：立即做一次主请求/M 子请求清理，并主动扫描
+     * 没有有效父链、却仍分配给工匠解析方的“无头”制作请求。
+     */
+    public void cleanupAfterTripReturn()
+    {
+        try
+        {
+            final IRequestManager manager = getBuilding() != null && getBuilding().getColony() != null
+                ? getBuilding().getColony().getRequestManager() : null;
+            if (manager == null)
+            {
+                return;
+            }
+            com.example.caravan.CaravanMod.LOGGER.info(
+                "CaravanCleanup: trip returned; running cleanup onDemand={} released={} completed={}",
+                onDemandRequests.size(), releasedRequests.size(), completedNotified.size());
+            cleanForeignChildren(manager);
+            cleanForeignChildrenOfCaravanMarkers(manager);
+            cleanupOrphanedCraftingRequests(manager, "TRIP_RETURN");
+        }
+        catch (final Exception ex)
+        {
+            com.example.caravan.CaravanMod.LOGGER.warn("CaravanCleanup: cleanupAfterTripReturn failed", ex);
+        }
+    }
+
+    /**
+     * 主动扫描可能占用工匠的无头制作请求：
+     * <ul>
+     *   <li>状态为 ASSIGNED / IN_PROGRESS / FOLLOWUP_IN_PROGRESS；</li>
+     *   <li>分配在工匠解析方（Public/PrivateWorkerCraftingRequestResolver）；</li>
+     *   <li>是工匠请求（请求者/请求类型为 CraftingRequest），不是普通建筑顶层请求；</li>
+     *   <li>没有父请求，或其父 token 已找不到对应请求。</li>
+     * </ul>
+     * 命中后通过 cancelChainRequest 级联取消整条制作链。
+     */
+    public int cleanupOrphanedCraftingRequests(final IRequestManager manager, final String reason)
+    {
+        int scanned = 0;
+        int cancelled = 0;
+        try
+        {
+            if (!(manager instanceof IStandardRequestManager standard) || getBuilding() == null)
+            {
+                return 0;
+            }
+            final BlockPos hutPos = getBuilding().getPosition();
+            int totalRequests = 0;
+            final var identities = standard.getRequestIdentitiesDataStore().getIdentities();
+            for (final IRequest<?> request : new ArrayList<>(identities.values()))
+            {
+                totalRequests++;
+                if (request == null || request.getRequester() == null)
+                {
+                    continue;
+                }
+                if (isCaravanOwnedRequest(request, hutPos))
+                {
+                    continue;
+                }
+                final RequestState state = request.getState();
+                if (state != RequestState.ASSIGNED
+                    && state != RequestState.IN_PROGRESS
+                    && state != RequestState.FOLLOWUP_IN_PROGRESS)
+                {
+                    continue;
+                }
+                final IToken<?> parentToken = request.hasParent() ? request.getParent() : null;
+                final IRequest<?> parentRequest = parentToken != null ? manager.getRequestForToken(parentToken) : null;
+                if (parentRequest != null)
+                {
+                    continue; // 仍有有效的父请求：不是无头请求（正常制作链或挂在 M 下的链由 cleanForeignChildren 处理）
+                }
+                if (!isCraftingRequestLike(request))
+                {
+                    continue;
+                }
+                if (!isCraftingResolver(manager, request.getId()))
+                {
+                    continue;
+                }
+                scanned++;
+                final String requestClass = request.getRequest().getClass().getSimpleName();
+                final String requesterClass = request.getRequester().getClass().getSimpleName();
+                final RequestState beforeState = state;
+                cancelChainRequest(manager, request.getId());
+                cancelled++;
+                com.example.caravan.CaravanMod.LOGGER.info(
+                    "CaravanCleanup: orphan crafting request cancelled reason={} token={} state={} requestClass={} requesterClass={} parentTokenPresent={}",
+                    reason, String.valueOf(request.getId()), beforeState, requestClass, requesterClass, parentToken != null);
+            }
+            com.example.caravan.CaravanMod.LOGGER.info(
+                "CaravanCleanup: orphan scan reason={} totalRequests={} candidates={} cancelled={} onDemand={}",
+                reason, totalRequests, scanned, cancelled, onDemandRequests.size());
+        }
+        catch (final Exception ex)
+        {
+            com.example.caravan.CaravanMod.LOGGER.warn(
+                "CaravanCleanup: orphan scan failed reason={} scanned={} cancelled={}",
+                reason, scanned, cancelled, ex);
+        }
+        return cancelled;
+    }
+
+    /** 请求是否由商队小屋自己创建（否则按非商队/工匠请求处理）。 */
+    private boolean isCaravanOwnedRequest(final IRequest<?> request, final BlockPos hutPos)
+    {
+        if (request == null || request.getRequester() == null || hutPos == null)
+        {
+            return false;
+        }
+        try
+        {
+            final String requesterName = request.getRequester().getClass().getSimpleName();
+            if (requesterName.contains("CraftingRequest"))
+            {
+                return false;
+            }
+            return request.getRequester().getLocation().getInDimensionLocation().equals(hutPos);
         }
         catch (final Exception ignored)
         {
-            // 清理失败时下个殖民地刻重试。
+            return false;
+        }
+    }
+
+    /** 是否为工匠制作请求（或其子请求）；顶层建筑请求的 requester 不是 CraftingRequest。 */
+    private boolean isCraftingRequestLike(final IRequest<?> request)
+    {
+        try
+        {
+            if (request.getRequester() != null
+                && request.getRequester().getClass().getSimpleName().contains("CraftingRequest"))
+            {
+                return true;
+            }
+            final String requestClass = request.getRequest().getClass().getSimpleName();
+            return requestClass.contains("CraftingRequest") || requestClass.contains("CraftingProduction");
+        }
+        catch (final Exception ignored)
+        {
+            return false;
+        }
+    }
+
+    /** 请求当前是否由工匠解析方持有。 */
+    private boolean isCraftingResolver(final IRequestManager manager, final IToken<?> token)
+    {
+        try
+        {
+            final var resolver = manager.getResolverForRequest(token);
+            if (resolver == null)
+            {
+                return false;
+            }
+            return resolver instanceof com.minecolonies.core.colony.requestsystem.resolvers.PublicWorkerCraftingRequestResolver
+                || resolver instanceof com.minecolonies.core.colony.requestsystem.resolvers.PrivateWorkerCraftingRequestResolver
+                || resolver.getClass().getSimpleName().contains("CraftingRequestResolver");
+        }
+        catch (final Exception ignored)
+        {
+            return false;
         }
     }
 
