@@ -725,33 +725,13 @@ public class CaravanTradeModule extends AbstractBuildingModule
     public List<Integer> getCurrentTradeIndices()
     {
         final List<Integer> result = new ArrayList<>();
-        final Map<ItemStorage, Integer> reservedInHut = new HashMap<>();
-        for (final CaravanRequestPlan plan : plans.values())
+        // 同一物品的多个请求计划会共享村民报价：汇总所有未满足计划在本报价上的副本数，
+        // 并受该报价的一次补货额度（maxUses）限制。见 computePlanTradeCopies()。
+        for (final int idx : computePlanTradeCopies().keySet())
         {
-            if (!plan.active || plan.delivering)
+            if (!result.contains(idx))
             {
-                continue;
-            }
-            // 同一物品有多个计划时，按接手顺序分配小屋中已有的成品；已经够数的计划不再出发。
-            final int have = countInHut(plan.item.getItemStack());
-            final int alreadyReserved = reservedInHut.getOrDefault(plan.item, 0);
-            if (have - alreadyReserved >= plan.count)
-            {
-                reservedInHut.put(plan.item, alreadyReserved + plan.count);
-                continue;
-            }
-            for (final int idx : plan.tradeIndices)
-            {
-                final TradeOfferData offer = getOffer(idx);
-                if (offer == null || !ItemStackUtils.compareItemStacksIgnoreStackSize(
-                    offer.result(), plan.item.getItemStack()))
-                {
-                    continue;
-                }
-                if (!result.contains(idx))
-                {
-                    result.add(idx);
-                }
+                result.add(idx);
             }
         }
         // 重复/单次交易计划：售出物已齐备时可执行。存在商队保底计划时，只有
@@ -800,6 +780,80 @@ public class CaravanTradeModule extends AbstractBuildingModule
         return result;
     }
 
+    /**
+     * 汇总本轮行程所有未满足商队计划的交易副本数，按报价索引返回（报价索引 -> 副本数）。
+     *
+     * <p>同一种物品的多个请求可对应同一个村民报价。旧实现只取第一个计划的副本数，
+     * 导致一次出行最多只完成一条同物品请求。这里按计划接手顺序先分配小屋已有成品，
+     * 再把各计划仍缺的货物换算为交易副本数并累加；同一个报价的合计不超过该报价的
+     * {@link TradeOfferData#maxUses()}（即村民一次补货可交易次数），从而尽量用满一次行程
+     * 的交易限额，同时不超卖。</p>
+     */
+    private Map<Integer, Integer> computePlanTradeCopies()
+    {
+        final Map<Integer, Integer> requested = new LinkedHashMap<>();
+        final Map<ItemStorage, Integer> stockAvailable = new HashMap<>();
+        final Map<ItemStorage, Integer> stockAssigned = new HashMap<>();
+        for (final CaravanRequestPlan plan : plans.values())
+        {
+            if (!plan.active || plan.delivering)
+            {
+                continue;
+            }
+            final ItemStorage item = plan.item;
+            stockAvailable.computeIfAbsent(item, key -> countInHut(plan.item.getItemStack()));
+            final int alreadyAssigned = stockAssigned.getOrDefault(item, 0);
+            final int useFromHut = Math.min(Math.max(0, stockAvailable.get(item) - alreadyAssigned), plan.count);
+            stockAssigned.put(item, alreadyAssigned + useFromHut);
+            int need = plan.count - useFromHut;
+            if (need <= 0)
+            {
+                continue; // 该计划已经由小屋现货 + 前置计划占用后的剩余库存满足。
+            }
+            for (int i = 0; i < plan.tradeIndices.size() && need > 0; i++)
+            {
+                final int offerIndex = plan.tradeIndices.get(i);
+                final TradeOfferData offer = getOffer(offerIndex);
+                if (offer == null || !ItemStackUtils.compareItemStacksIgnoreStackSize(
+                    offer.result(), plan.item.getItemStack()))
+                {
+                    continue;
+                }
+                final int perTradeOutput = Math.max(1, offer.result().getCount());
+                final int allocated = i < plan.tradeCopies.size() ? Math.max(0, plan.tradeCopies.get(i)) : 0;
+                if (allocated <= 0)
+                {
+                    continue;
+                }
+                final int neededCopies = (need + perTradeOutput - 1) / perTradeOutput;
+                final int useCopies = Math.min(allocated, neededCopies);
+                if (useCopies <= 0)
+                {
+                    continue;
+                }
+                requested.merge(offerIndex, useCopies, Integer::sum);
+                need -= useCopies * perTradeOutput;
+            }
+        }
+        // 同一报价可能被多个计划共享：汇总后受村民一次补货的可交易次数限制。
+        final Map<Integer, Integer> capped = new LinkedHashMap<>();
+        for (final Map.Entry<Integer, Integer> entry : requested.entrySet())
+        {
+            final TradeOfferData offer = getOffer(entry.getKey());
+            if (offer == null || entry.getValue() <= 0)
+            {
+                continue;
+            }
+            final int quota = Math.max(1, offer.maxUses());
+            final int copies = Math.min(entry.getValue(), quota);
+            if (copies > 0)
+            {
+                capped.put(entry.getKey(), copies);
+            }
+        }
+        return capped;
+    }
+
     private boolean repeatPlanProducesRequestSellable(final int flatIndex)
     {
         if (plans.isEmpty())
@@ -842,22 +896,10 @@ public class CaravanTradeModule extends AbstractBuildingModule
      */
     public int getCurrentTradeCopies(final int flatIndex)
     {
-        for (final CaravanRequestPlan plan : plans.values())
+        final Integer plannedCopies = computePlanTradeCopies().get(flatIndex);
+        if (plannedCopies != null && plannedCopies > 0)
         {
-            if (!plan.active || plan.delivering)
-            {
-                continue;
-            }
-            final int at = plan.tradeIndices.indexOf(flatIndex);
-            if (at >= 0)
-            {
-                final TradeOfferData offer = getOffer(flatIndex);
-                if (offer != null && ItemStackUtils.compareItemStacksIgnoreStackSize(
-                    offer.result(), plan.item.getItemStack()))
-                {
-                    return Math.max(1, plan.tradeCopies.get(at));
-                }
-            }
+            return plannedCopies;
         }
         final RepeatPlan plan = repeatPlans.get(flatIndex);
         if (plan != null)

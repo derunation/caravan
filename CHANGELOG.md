@@ -3,10 +3,12 @@
 ## 1.0.8
 
 - 重构商队接管请求流程：商队现在只作为保底，在请求下放到玩家解析方后才接手；优先交易缺少的配方材料，如无可交易材料再交易成品；交易完成后通过 MineColonies 原生 Delivery 请求链交付并完成，修复了与 Tweaks 大学研究费用请求等自定义请求链的兼容问题；旧版本遗留的商队交易标记请求会在加载后自动清理。商队接管的交易会以请求树子节点显示：商队交易订单（成本→产出图标与角标）、成本物品请求及其原生交货请求。
+- 商队每次出行会合并同一种物品的多个接管请求：按未满足计划汇总交易副本数，并受对应村民报价一次补货额度（maxUses）限制，尽量用满一次行程的交易限额，而不再只处理第一条请求。
 
 **English / 英文版**
 
 - Refactored the caravan request takeover flow: the caravan is now only a fallback and takes over after a request has been passed to the player resolver. It prioritises trading missing recipe ingredients, falls back to trading the finished product only when no ingredient is tradable, and completes requests through MineColonies' native Delivery request chain. This fixes compatibility with custom request chains such as Tweaks' university research-cost requests. Legacy caravan trade marker requests from older versions are cleaned up automatically on load. Caravan takeovers are now visualised in the request tree with native child requests: a Caravan Trade order (cost→result icons and badges), cost item requests, and their native delivery requests.
+- Each caravan trip now handles multiple takeovers for the same item together: the required trade copies of all unsatisfied plans are combined and capped by the villager offer's per-restock quota (maxUses), so a trip uses its full trade limit instead of stopping after the first request.
 
 ## 1.0.7
 
