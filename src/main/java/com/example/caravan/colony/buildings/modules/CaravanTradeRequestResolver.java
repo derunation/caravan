@@ -77,7 +77,13 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
             return false;
         }
         final CaravanTradeModule module = findModule(manager);
-        return module != null && module.isCaravanCandidate(request.getId());
+        final boolean candidate = module != null && module.isCaravanCandidate(request.getId());
+        if (candidate)
+        {
+            com.example.caravan.CaravanMod.LOGGER.info(
+                "CaravanProbe: resolver.canResolve req={} item={} => true", request.getId(), request.getRequest());
+        }
+        return candidate;
     }
 
     @Override
@@ -89,6 +95,8 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
             return null;
         }
         // 商队交易与备货都是异步进行的；不创建任何自定义子请求。
+        com.example.caravan.CaravanMod.LOGGER.info(
+            "CaravanProbe: resolver.attempt req={} item={} => []", request.getId(), request.getRequest());
         return List.of();
     }
 
@@ -98,6 +106,9 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
         final CaravanTradeModule module = findModule(manager);
         if (module != null)
         {
+            com.example.caravan.CaravanMod.LOGGER.info(
+                "CaravanProbe: resolver.resolve req={} item={} state={}",
+                request.getId(), request.getRequest(), request.getState());
             module.activateCaravanPlan(manager, request);
         }
     }
@@ -136,6 +147,9 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
     {
         // 本 resolver 作为 requester 的请求是它创建的 Delivery followup；
         // 父请求的完成由 next colony tick 的 checkCaravanPlans 清理，不应在这里误删父计划。
+        com.example.caravan.CaravanMod.LOGGER.info(
+            "CaravanProbe: resolver.requesterCallback complete req={} state={} class={}",
+            request.getId(), request.getState(), request.getRequest().getClass().getSimpleName());
     }
 
     @Override
@@ -143,6 +157,9 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
     {
         // 取消 Delivery 时 MineColonies 的 onChildRequestCancelled 会 reassign 父请求，
         // 随后 onAssignedRequestBeingCancelled 会删除计划；若没有，则 next tick 会校验状态。
+        com.example.caravan.CaravanMod.LOGGER.info(
+            "CaravanProbe: resolver.requesterCallback cancelled req={} state={} class={}",
+            request.getId(), request.getState(), request.getRequest().getClass().getSimpleName());
     }
 
     private void removePlan(final IRequestManager manager, final IToken<?> token)

@@ -136,6 +136,10 @@ public class CaravanTradeModule extends AbstractBuildingModule
      *  此时“售出物不足”是正常状态，模块不得补建运送请求。 */
     private boolean tripActive;
     private static final int MAX_ANCESTOR_DEPTH = 48;
+    /** 临时接管诊断：同一请求的判定只记录一次，直到判定结果变化。 */
+    private final Map<IToken<?>, String> probeLastDecision = new HashMap<>();
+    private int probeHeartbeatTicks;
+    private static final int PROBE_HEARTBEAT_INTERVAL = 20;
 
     /**
      * 商队兜底计划。
@@ -1360,40 +1364,103 @@ public class CaravanTradeModule extends AbstractBuildingModule
         plans.put(request.getId(), plan);
         try
         {
-            manager.reassignRequest(request.getId(), Collections.emptyList());
+            final IToken<?> assigned = manager.reassignRequest(request.getId(), Collections.emptyList());
             if (plan.active)
             {
+                com.example.caravan.CaravanMod.LOGGER.info(
+                    "CaravanProbe: reassign OK req={} item={} trades={} assigned=",
+                    request.getId(), plan.item.getItemStack(), plan.tradeIndices, assigned);
                 return true;
             }
             plans.remove(request.getId(), plan);
+            com.example.caravan.CaravanMod.LOGGER.info(
+                "CaravanProbe: reassign FAILED req={} item={} assigned={} (plan not activated by resolver)",
+                request.getId(), plan.item.getItemStack(), assigned);
             return false;
         }
         catch (final Exception ex)
         {
             plans.remove(request.getId(), plan);
             com.example.caravan.CaravanMod.LOGGER.warn(
-                "Caravan: 无法从玩家解析方接手请求 {}", String.valueOf(request.getId()), ex);
+                "CaravanProbe: reassign EXCEPTION req={} item={}",
+                String.valueOf(request.getId()), plan.item.getItemStack(), ex);
             return false;
         }
     }
 
+    private void probeDecision(final IToken<?> token, final String decision)
+    {
+        final String previous = probeLastDecision.put(token, decision);
+        if (!decision.equals(previous))
+        {
+            com.example.caravan.CaravanMod.LOGGER.info("CaravanProbe: req={} {}", token, decision);
+        }
+    }
+
+    private static String probeDeliverable(final IDeliverable deliverable)
+    {
+        try
+        {
+            final ItemStack result = deliverable.getResult();
+            return (result.isEmpty() ? "tag/empty" : result.getItem().toString())
+                + " count=" + deliverable.getCount() + " min=" + deliverable.getMinimumCount();
+        }
+        catch (final Exception ex)
+        {
+            return deliverable.getClass().getSimpleName() + " count=" + deliverable.getCount();
+        }
+    }
+
     /**
-     * 每殖民地刻扫描一次玩家解析方：
+     * 每殖民地刻扫描一次“玩家兜底”解析方（StandardPlayerRequestResolver + RetryingRequestResolver）。
+     * MineColonies 的请求 UI 会把两者都显示为 Player：前者是真正下放到玩家，
+     * 后者是原生重试队列；两者都不属于能完成请求的仓库/工匠等解析方。
      * <ol>
      *   <li>第一轮：玩家手里的请求本身有按需报价 → 直接交易该请求（典型的缺料叶子 c2）；</li>
      *   <li>第二轮：玩家手里的请求无可交易项，但其顶层 IDeliverable 祖先（成品 M）有按需报价，
      *       且该祖先下当前没有可交易缺料的计划 → 用原生取消/重分配把顶层请求交给商队，直接交易成品。</li>
      * </ol>
-     * 只有在原生仓库/工匠/重试解析方都已失败并把请求交到玩家解析方后才会看到这些 token。
+     * 仓库/工匠/生产解析方仍持有的请求不会出现在这里。
      */
-    private void scanPlayerResolverRequests(final IRequestManager manager)
+    private void scanFallbackResolverRequests(final IRequestManager manager)
     {
         try
         {
             final BlockPos hutPos = getBuilding() != null ? getBuilding().getPosition() : null;
             final List<IToken<?>> playerTokens = new ArrayList<>(manager.getPlayerResolver().getAllAssignedRequests());
-
+            final List<IToken<?>> retryingTokens = new ArrayList<>(manager.getRetryingRequestResolver().getAllAssignedRequests());
+            final List<IToken<?>> fallbackTokens = new ArrayList<>();
+            final Map<IToken<?>, String> fallbackSource = new HashMap<>();
             for (final IToken<?> token : playerTokens)
+            {
+                if (!fallbackTokens.contains(token))
+                {
+                    fallbackTokens.add(token);
+                    fallbackSource.put(token, "Player");
+                }
+            }
+            for (final IToken<?> token : retryingTokens)
+            {
+                if (!fallbackTokens.contains(token))
+                {
+                    fallbackTokens.add(token);
+                    fallbackSource.put(token, "Retrying");
+                }
+            }
+            probeHeartbeatTicks++;
+            if (probeHeartbeatTicks >= PROBE_HEARTBEAT_INTERVAL)
+            {
+                probeHeartbeatTicks = 0;
+                if (!fallbackTokens.isEmpty() || !plans.isEmpty())
+                {
+                    com.example.caravan.CaravanMod.LOGGER.info(
+                        "CaravanProbe: scan Player={} Retrying={} fallback={} plans={} activePlans={}",
+                        playerTokens.size(), retryingTokens.size(), fallbackTokens.size(), plans.size(),
+                        plans.values().stream().filter(p -> p.active).count());
+                }
+            }
+
+            for (final IToken<?> token : fallbackTokens)
             {
                 if (plans.containsKey(token))
                 {
@@ -1402,23 +1469,38 @@ public class CaravanTradeModule extends AbstractBuildingModule
                 final IRequest<?> request = manager.getRequestForToken(token);
                 if (!isPlayerFallbackRequest(request, hutPos))
                 {
+                    if (request != null && request.getRequest() instanceof IDeliverable d)
+                    {
+                        probeDecision(token, "SKIP src=" + fallbackSource.get(token) + " state=" + request.getState()
+                            + " item=" + probeDeliverable(d) + " reason=state/self-requester");
+                    }
                     continue;
                 }
                 final IDeliverable deliverable = (IDeliverable) request.getRequest();
                 if (!hasOnDemandOfferFor(deliverable))
                 {
+                    probeDecision(token, "SKIP src=" + fallbackSource.get(token) + " state=" + request.getState()
+                        + " item=" + probeDeliverable(deliverable) + " directOffer=false");
                     continue;
                 }
                 final TopDeliverable top = findTopDeliverable(manager, request);
                 final CaravanRequestPlan plan = buildPlanFor(token, top != null ? top.token() : token, deliverable, false);
                 if (plan != null)
                 {
+                    probeDecision(token, "DIRECT_PLAN src=" + fallbackSource.get(token) + " state=" + request.getState()
+                        + " item=" + probeDeliverable(deliverable) + " top=" + (top != null ? top.token() : token)
+                        + " trades=" + plan.tradeIndices + " copies=" + plan.tradeCopies);
                     tryTakeOver(manager, request, plan);
+                }
+                else
+                {
+                    probeDecision(token, "SKIP src=" + fallbackSource.get(token) + " state=" + request.getState()
+                        + " item=" + probeDeliverable(deliverable) + " directOffer=true plan=null (coverage/cap failure)");
                 }
             }
 
             final Map<IToken<?>, List<IToken<?>>> blockedByTop = new LinkedHashMap<>();
-            for (final IToken<?> token : playerTokens)
+            for (final IToken<?> token : fallbackTokens)
             {
                 if (plans.containsKey(token))
                 {
@@ -1438,6 +1520,8 @@ public class CaravanTradeModule extends AbstractBuildingModule
                 final TopDeliverable top = findTopDeliverable(manager, request);
                 if (top == null || top.token().equals(token))
                 {
+                    probeDecision(token, "SKIP src=" + fallbackSource.get(token) + " state=" + request.getState()
+                        + " item=" + probeDeliverable(deliverable) + " directOffer=false top=self/no-tradeable-ancestor");
                     continue;
                 }
                 blockedByTop.computeIfAbsent(top.token(), k -> new ArrayList<>()).add(token);
@@ -1447,6 +1531,10 @@ public class CaravanTradeModule extends AbstractBuildingModule
             {
                 if (plans.containsKey(topToken) || hasPlanUnderTop(topToken))
                 {
+                    for (final IToken<?> leaf : blockedByTop.get(topToken))
+                    {
+                        probeDecision(leaf, "WAIT top=" + topToken + " reason=existing-caravan-plan-under-top");
+                    }
                     continue; // 同一链上先补充可交易材料。
                 }
                 final IRequest<?> topRequest = manager.getRequestForToken(topToken);
@@ -1459,6 +1547,11 @@ public class CaravanTradeModule extends AbstractBuildingModule
                 }
                 if (!hasOnDemandOfferFor(topDeliverable))
                 {
+                    for (final IToken<?> leaf : blockedByTop.get(topToken))
+                    {
+                        probeDecision(leaf, "SKIP top=" + topToken + " topItem=" + probeDeliverable(topDeliverable)
+                            + " topOffer=false");
+                    }
                     continue;
                 }
                 // 计算从顶层到这些不可交易叶子的路径；路径外仍有开放的原生分支时继续等待。
@@ -1480,12 +1573,27 @@ public class CaravanTradeModule extends AbstractBuildingModule
                 }
                 if (hasOpenSideBranch(manager, topToken, blockedPath))
                 {
+                    for (final IToken<?> leaf : blockedByTop.get(topToken))
+                    {
+                        probeDecision(leaf, "WAIT top=" + topToken + " topItem=" + probeDeliverable(topDeliverable)
+                            + " reason=open-native-side-branch");
+                    }
                     continue; // 仍有可等待的原生材料/制作分支，优先让其完成。
                 }
                 final CaravanRequestPlan plan = buildPlanFor(topToken, topToken, topDeliverable, true);
                 if (plan == null)
                 {
+                    for (final IToken<?> leaf : blockedByTop.get(topToken))
+                    {
+                        probeDecision(leaf, "SKIP top=" + topToken + " topItem=" + probeDeliverable(topDeliverable)
+                            + " topOffer=true topPlan=null (coverage/cap failure)");
+                    }
                     continue;
+                }
+                for (final IToken<?> leaf : blockedByTop.get(topToken))
+                {
+                    probeDecision(leaf, "TOP_PLAN top=" + topToken + " topItem=" + probeDeliverable(topDeliverable)
+                        + " trades=" + plan.tradeIndices + " copies=" + plan.tradeCopies);
                 }
                 plans.put(topToken, plan);
                 try
@@ -1507,9 +1615,9 @@ public class CaravanTradeModule extends AbstractBuildingModule
                 }
             }
         }
-        catch (final Exception ignored)
+        catch (final Exception ex)
         {
-            // 请求系统未就绪/正在变更时，下个殖民地刻再试。
+            com.example.caravan.CaravanMod.LOGGER.warn("CaravanProbe: fallback scan EXCEPTION", ex);
         }
     }
 
@@ -1530,6 +1638,9 @@ public class CaravanTradeModule extends AbstractBuildingModule
         plan.active = true;
         plan.delivering = false;
         markDirty();
+        com.example.caravan.CaravanMod.LOGGER.info(
+            "CaravanProbe: plan ACTIVE req={} item={} count={} trades={} copies={}",
+            request.getId(), plan.item.getItemStack(), plan.count, plan.tradeIndices, plan.tradeCopies);
         broadcastAccepted(manager, request.getId());
     }
 
@@ -1543,6 +1654,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
         if (plans.remove(token) != null)
         {
             markDirty();
+            com.example.caravan.CaravanMod.LOGGER.info("CaravanProbe: plan REMOVED req={}", token);
         }
     }
 
@@ -1585,12 +1697,16 @@ public class CaravanTradeModule extends AbstractBuildingModule
             }
             plan.delivering = true;
             markDirty();
+            com.example.caravan.CaravanMod.LOGGER.info(
+                "CaravanProbe: followup Delivery requests={} target={} stack={} x{} totalCreated={}",
+                request.getId(), request.getRequester().getLocation().getInDimensionLocation(),
+                item.getItem(), plan.count, deliveries.size());
             return deliveries.isEmpty() ? null : deliveries;
         }
         catch (final Exception ex)
         {
             com.example.caravan.CaravanMod.LOGGER.warn(
-                "Caravan: 为请求 {} 创建原生 Delivery 失败", String.valueOf(request.getId()), ex);
+                "CaravanProbe: create followup Delivery FAILED req={}", String.valueOf(request.getId()), ex);
             return null;
         }
     }
@@ -1609,12 +1725,16 @@ public class CaravanTradeModule extends AbstractBuildingModule
             final IRequest<?> request = manager.getRequestForToken(token);
             if (request == null)
             {
+                com.example.caravan.CaravanMod.LOGGER.info("CaravanProbe: plan cleanup req={} request=null active={} delivering={}",
+                    token, plan.active, plan.delivering);
                 plans.remove(token);
                 continue;
             }
             final RequestState state = request.getState();
             if (state == RequestState.COMPLETED)
             {
+                com.example.caravan.CaravanMod.LOGGER.info(
+                    "CaravanProbe: plan COMPLETED req={} item={} active={}", token, plan.item.getItemStack(), plan.active);
                 if (plan.active)
                 {
                     broadcastCompleted(manager, token);
@@ -1626,6 +1746,8 @@ public class CaravanTradeModule extends AbstractBuildingModule
             if (state == RequestState.CANCELLED || state == RequestState.FAILED
                 || state == RequestState.OVERRULED || state == RequestState.RECEIVED)
             {
+                com.example.caravan.CaravanMod.LOGGER.info(
+                    "CaravanProbe: plan cleanup req={} state={} active={} delivering={}", token, state, plan.active, plan.delivering);
                 plans.remove(token);
                 markDirty();
                 continue;
@@ -1641,6 +1763,8 @@ public class CaravanTradeModule extends AbstractBuildingModule
             }
             if (state != RequestState.IN_PROGRESS)
             {
+                com.example.caravan.CaravanMod.LOGGER.info(
+                    "CaravanProbe: plan cleanup req={} unexpectedState={} active={}", token, state, plan.active);
                 plans.remove(token);
                 markDirty();
                 continue;
@@ -1649,6 +1773,9 @@ public class CaravanTradeModule extends AbstractBuildingModule
             {
                 if (!(manager.getResolverForRequest(token) instanceof CaravanTradeRequestResolver))
                 {
+                    com.example.caravan.CaravanMod.LOGGER.info(
+                        "CaravanProbe: plan cleanup req={} no-longer-owned-by-caravan resolver={}",
+                        token, manager.getResolverForRequest(token));
                     plans.remove(token);
                     markDirty();
                 }
@@ -1688,6 +1815,9 @@ public class CaravanTradeModule extends AbstractBuildingModule
             }
             reserved.merge(plan.item, plan.count, Integer::sum);
             plan.delivering = true;
+            com.example.caravan.CaravanMod.LOGGER.info(
+                "CaravanProbe: goods ready req={} item={} need={} hutHave={} reserved={} -> RESOLVED",
+                plan.requestToken, plan.item.getItemStack(), plan.count, have, alreadyReserved);
             try
             {
                 manager.updateRequestState(plan.requestToken, RequestState.RESOLVED);
@@ -1822,7 +1952,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
         {
             cancelLegacyCaravanRequests(manager);
             checkCaravanPlans(manager);
-            scanPlayerResolverRequests(manager);
+            scanFallbackResolverRequests(manager);
             // 新接手的计划若小屋已有足够成品，可立即进入原生 Delivery 阶段。
             checkCaravanPlans(manager);
         }
