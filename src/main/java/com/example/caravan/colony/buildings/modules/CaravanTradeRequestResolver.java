@@ -77,7 +77,9 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
             return false;
         }
         final CaravanTradeModule module = findModule(manager);
-        final boolean candidate = module != null && module.isCaravanCandidate(request.getId());
+        final boolean candidate = module != null
+            && (request.getRequest() instanceof CaravanTradeOrderRequestable
+                || module.isCaravanCandidate(request.getId()));
         if (candidate)
         {
             com.example.caravan.CaravanMod.LOGGER.info(
@@ -90,26 +92,47 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
     public List<IToken<?>> attemptResolveRequest(final IRequestManager manager, final IRequest<? extends IDeliverable> request)
     {
         final CaravanTradeModule module = findModule(manager);
-        if (module == null || !module.isCaravanCandidate(request.getId()))
+        if (module == null)
         {
             return null;
         }
-        // 商队交易与备货都是异步进行的；不创建任何自定义子请求。
+        if (request.getRequest() instanceof CaravanTradeOrderRequestable order)
+        {
+            com.example.caravan.CaravanMod.LOGGER.info(
+                "CaravanProbe: resolver.attempt tradeOrder req={} order={}", request.getId(), order);
+            return module.createTradeCostChildren(manager, request, order, this);
+        }
+        if (!module.isCaravanCandidate(request.getId()))
+        {
+            return null;
+        }
+        // 主请求先创建一个原生“商队交易订单”子请求（用于 GUI 可视化和承载成本子链）。
         com.example.caravan.CaravanMod.LOGGER.info(
-            "CaravanProbe: resolver.attempt req={} item={} => []", request.getId(), request.getRequest());
-        return List.of();
+            "CaravanProbe: resolver.attempt main req={} item={} => create trade tasks", request.getId(), request.getRequest());
+        return module.createTradeTasksForPlan(manager, request, this);
     }
 
     @Override
     public void resolveRequest(final IRequestManager manager, final IRequest<? extends IDeliverable> request)
     {
         final CaravanTradeModule module = findModule(manager);
-        if (module != null)
+        if (module == null)
+        {
+            return;
+        }
+        if (request.getRequest() instanceof CaravanTradeOrderRequestable)
         {
             com.example.caravan.CaravanMod.LOGGER.info(
-                "CaravanProbe: resolver.resolve req={} item={} state={}",
-                request.getId(), request.getRequest(), request.getState());
-            module.activateCaravanPlan(manager, request);
+                "CaravanProbe: resolver.resolve tradeOrder req={} state={} order={}",
+                request.getId(), request.getState(), request.getRequest());
+            module.onCaravanTradeCostsReady(manager, request);
+        }
+        else
+        {
+            com.example.caravan.CaravanMod.LOGGER.info(
+                "CaravanProbe: resolver.resolve main req={} state={} item={}",
+                request.getId(), request.getState(), request.getRequest());
+            module.onCaravanMainReady(manager, request);
         }
     }
 
@@ -127,19 +150,38 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
         {
             return null;
         }
+        if (completedRequest.getRequest() instanceof CaravanTradeOrderRequestable)
+        {
+            // 交易订单完成代表交易已经执行；不产生自己的 Delivery，由主请求的成果交付链处理。
+            return null;
+        }
         return module.createDeliveryFollowups(manager, completedRequest, this);
     }
 
     @Override
     public void onAssignedRequestBeingCancelled(final IRequestManager manager, final IRequest<? extends IDeliverable> request)
     {
-        removePlan(manager, request.getId());
+        if (request.getRequest() instanceof CaravanTradeOrderRequestable)
+        {
+            removeTradeTask(manager, request);
+        }
+        else
+        {
+            removePlan(manager, request.getId());
+        }
     }
 
     @Override
     public void onAssignedRequestCancelled(final IRequestManager manager, final IRequest<? extends IDeliverable> request)
     {
-        removePlan(manager, request.getId());
+        if (request.getRequest() instanceof CaravanTradeOrderRequestable)
+        {
+            removeTradeTask(manager, request);
+        }
+        else
+        {
+            removePlan(manager, request.getId());
+        }
     }
 
     @Override
@@ -168,6 +210,15 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
         if (module != null)
         {
             module.removeCaravanPlan(token);
+        }
+    }
+
+    private void removeTradeTask(final IRequestManager manager, final IRequest<?> request)
+    {
+        final CaravanTradeModule module = findModule(manager);
+        if (module != null)
+        {
+            module.onCaravanTradeTaskUnassigned(manager, request);
         }
     }
 

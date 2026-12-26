@@ -160,9 +160,11 @@ public class CaravanTradeModule extends AbstractBuildingModule
         final List<Integer> tradeIndices;
         final List<Integer> tradeCopies;
         final boolean bypassedCrafting;
-        /** resolver 已真正接手并进入 IN_PROGRESS。 */
+        /** 商队交易订单子请求（每个报价分配一个）；它们在请求树中承担可视化与成本推进。 */
+        final List<IToken<?>> tradeTasks;
+        /** 所有交易订单的成本子请求已满足，商队可以执行这些交易。 */
         boolean active;
-        /** 已把请求置 RESOLVED；原生 Delivery followup 正在处理。 */
+        /** 交易已完成、成品已在商队小屋；商队正通过原生 Delivery 交付给原 requester。 */
         boolean delivering;
 
         CaravanRequestPlan(
@@ -172,6 +174,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
             final int count,
             final List<Integer> tradeIndices,
             final List<Integer> tradeCopies,
+            final List<IToken<?>> tradeTasks,
             final boolean bypassedCrafting,
             final boolean active,
             final boolean delivering)
@@ -182,6 +185,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
             this.count = count;
             this.tradeIndices = List.copyOf(tradeIndices);
             this.tradeCopies = List.copyOf(tradeCopies);
+            this.tradeTasks = new ArrayList<>(tradeTasks);
             this.bypassedCrafting = bypassedCrafting;
             this.active = active;
             this.delivering = delivering;
@@ -1297,7 +1301,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
             return null;
         }
         return new CaravanRequestPlan(requestToken, topToken, new ItemStorage(result),
-            Math.max(1, deliverable.getCount()), indices, copies, bypassedCrafting, false, false);
+            Math.max(1, deliverable.getCount()), indices, copies, List.of(), bypassedCrafting, false, false);
     }
 
     /** 该顶层请求下是否已有商队计划（直接交易缺料的计划或兜底成品的计划）。 */
@@ -1365,11 +1369,13 @@ public class CaravanTradeModule extends AbstractBuildingModule
         try
         {
             final IToken<?> assigned = manager.reassignRequest(request.getId(), Collections.emptyList());
-            if (plan.active)
+            // 接手成功的标志：主请求已由商队 resolver 持有，并且 attemptResolveRequest 已创建交易订单子请求。
+            // 注意 plan.active 现在表示“所有交易订单的成本已满足、可以出发交易”，不是“已接手”。
+            if (!plan.tradeTasks.isEmpty() && manager.getResolverForRequest(request.getId()) instanceof CaravanTradeRequestResolver)
             {
                 com.example.caravan.CaravanMod.LOGGER.info(
-                    "CaravanProbe: reassign OK req={} item={} trades={} assigned=",
-                    request.getId(), plan.item.getItemStack(), plan.tradeIndices, assigned);
+                    "CaravanProbe: reassign OK req={} item={} trades={} assigned={} tradeTasks={}",
+                    request.getId(), plan.item.getItemStack(), plan.tradeIndices, assigned, plan.tradeTasks);
                 return true;
             }
             plans.remove(request.getId(), plan);
@@ -1609,7 +1615,9 @@ public class CaravanTradeModule extends AbstractBuildingModule
                     com.example.caravan.CaravanMod.LOGGER.warn(
                         "Caravan: 无法绕过不可交易的材料链 {}", String.valueOf(topToken), ex);
                 }
-                if (plans.get(topToken) == plan && !plan.active)
+                if (plans.get(topToken) == plan
+                    && (plan.tradeTasks.isEmpty()
+                        || !(manager.getResolverForRequest(topToken) instanceof CaravanTradeRequestResolver)))
                 {
                     plans.remove(topToken);
                 }
@@ -1622,26 +1630,216 @@ public class CaravanTradeModule extends AbstractBuildingModule
     }
 
     /**
-     * 商队 resolver 接手后由 resolver.resolveRequest 回调；计划变为 active。
+     * 商队 resolver 的 attemptResolveRequest 在接手主请求时调用：
+     * 为计划的每个交易分配创建真实原生的「商队交易订单」子请求。
+     * 订单自身再创建成本 Stack 子请求；全部成本交付后才会启动商队行程。
      */
-    public void activateCaravanPlan(final IRequestManager manager, final IRequest<?> request)
+    public List<IToken<?>> createTradeTasksForPlan(
+        final IRequestManager manager,
+        final IRequest<?> mainRequest,
+        final com.minecolonies.api.colony.requestsystem.requester.IRequester resolver)
     {
-        final CaravanRequestPlan plan = plans.get(request.getId());
+        final CaravanRequestPlan plan = plans.get(mainRequest.getId());
         if (plan == null)
         {
-            return;
+            return null;
         }
-        if (plan.active)
+        if (!plan.tradeTasks.isEmpty())
+        {
+            final List<IToken<?>> stillOpen = new ArrayList<>();
+            for (final IToken<?> token : plan.tradeTasks)
+            {
+                final IRequest<?> existing = manager.getRequestForToken(token);
+                if (existing != null && !isFinishedState(existing.getState()))
+                {
+                    stillOpen.add(token);
+                }
+            }
+            if (!stillOpen.isEmpty())
+            {
+                return stillOpen;
+            }
+            plan.tradeTasks.clear();
+        }
+        final List<IToken<?>> created = new ArrayList<>();
+        for (int i = 0; i < plan.tradeIndices.size(); i++)
+        {
+            final TradeOfferData offer = getOffer(plan.tradeIndices.get(i));
+            final int copies = i < plan.tradeCopies.size() ? plan.tradeCopies.get(i) : 0;
+            if (offer == null || copies <= 0)
+            {
+                continue;
+            }
+            final CaravanTradeOrderRequestable order = new CaravanTradeOrderRequestable(
+                offer.costs(), offer.result(), copies);
+            final IToken<?> taskToken = manager.createRequest(resolver, order);
+            plan.tradeTasks.add(taskToken);
+            created.add(taskToken);
+        }
+        if (created.isEmpty())
+        {
+            plans.remove(mainRequest.getId());
+            markDirty();
+            com.example.caravan.CaravanMod.LOGGER.warn(
+                "CaravanProbe: no trade task created for req={} (offers changed?)", mainRequest.getId());
+            return null;
+        }
+        markDirty();
+        com.example.caravan.CaravanMod.LOGGER.info(
+            "CaravanProbe: created trade task requests={} mainReq={} tasks={}",
+            created, mainRequest.getId(), plan.tradeTasks);
+        return created;
+    }
+
+    /**
+     * 商队 resolver 的 resolveRequest 在交易订单被接手（或成本已满足后）调用：
+     * 订单的 attemptResolveRequest 创建真实原生的成本 Stack 子请求（如 4 绿宝石）。
+     * 原生仓库/工匠/快递员会完成这些成本请求，并自动挂上各自的 Delivery 子请求。
+     */
+    public List<IToken<?>> createTradeCostChildren(
+        final IRequestManager manager,
+        final IRequest<?> tradeRequest,
+        final CaravanTradeOrderRequestable order,
+        final com.minecolonies.api.colony.requestsystem.requester.IRequester resolver)
+    {
+        final List<IToken<?>> created = new ArrayList<>();
+        try
+        {
+            for (final ItemStack perTrade : order.getCosts())
+            {
+                final int total = perTrade.getCount() * order.getTrades();
+                if (total <= 0)
+                {
+                    continue;
+                }
+                final IToken<?> token = manager.createRequest(
+                    resolver,
+                    new com.minecolonies.api.colony.requestsystem.requestable.Stack(
+                        perTrade.copyWithCount(1), total, total));
+                created.add(token);
+            }
+            com.example.caravan.CaravanMod.LOGGER.info(
+                "CaravanProbe: created cost children orderReq={} order={} costs={}",
+                tradeRequest.getId(), order, created);
+        }
+        catch (final Exception ex)
+        {
+            com.example.caravan.CaravanMod.LOGGER.warn(
+                "CaravanProbe: create cost children FAILED orderReq={} order={}",
+                tradeRequest.getId(), order, ex);
+        }
+        return created;
+    }
+
+    private CaravanRequestPlan findPlanForTask(final IToken<?> taskToken)
+    {
+        for (final CaravanRequestPlan plan : plans.values())
+        {
+            if (plan.tradeTasks.contains(taskToken))
+            {
+                return plan;
+            }
+        }
+        return null;
+    }
+
+    private boolean allTradeTasksReady(final IRequestManager manager, final CaravanRequestPlan plan)
+    {
+        if (plan.tradeTasks.isEmpty())
+        {
+            return false;
+        }
+        for (final IToken<?> taskToken : plan.tradeTasks)
+        {
+            final IRequest<?> task = manager.getRequestForToken(taskToken);
+            if (task == null || !(task.getRequest() instanceof CaravanTradeOrderRequestable))
+            {
+                return false;
+            }
+            // 订单自身没有成本子请求且已被 resolver 异步持有：IN_PROGRESS 且没有 children。
+            if (task.getState() != RequestState.IN_PROGRESS || task.hasChildren())
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 商队 resolver.resolveRequest(交易订单) 被 MineColonies 在订单的成本子请求全部完成后调用。
+     * 此时把计划标记为可执行；AI 将开始真正的商队行程。
+     */
+    public void onCaravanTradeCostsReady(final IRequestManager manager, final IRequest<?> tradeRequest)
+    {
+        final CaravanRequestPlan plan = findPlanForTask(tradeRequest.getId());
+        com.example.caravan.CaravanMod.LOGGER.info(
+            "CaravanProbe: trade costs ready req={} planFound={}",
+            tradeRequest.getId(), plan != null);
+        if (plan == null || plan.delivering)
         {
             return;
         }
-        plan.active = true;
-        plan.delivering = false;
-        markDirty();
+        if (!plan.active && allTradeTasksReady(manager, plan))
+        {
+            plan.active = true;
+            plan.delivering = false;
+            markDirty();
+            com.example.caravan.CaravanMod.LOGGER.info(
+                "CaravanProbe: plan ACTIVE (all costs ready) mainReq={} item={} count={} tradeIndices={} tradeCopies={} tasks={}",
+                plan.requestToken, plan.item.getItemStack(), plan.count, plan.tradeIndices, plan.tradeCopies, plan.tradeTasks);
+            broadcastAccepted(manager, plan.requestToken);
+        }
+        else
+        {
+            com.example.caravan.CaravanMod.LOGGER.info(
+                "CaravanProbe: trade order ready but waiting other task costs req={} planActive={}",
+                tradeRequest.getId(), plan.active);
+        }
+    }
+
+    /**
+     * 商队 resolver.resolveRequest(主请求) 被 MineColonies 在全部交易订单完成后调用。
+     * 若成品已在商队小屋（delivering），则把主请求置 RESOLVED，进入原生成品 Delivery 链。
+     */
+    public void onCaravanMainReady(final IRequestManager manager, final IRequest<?> mainRequest)
+    {
+        final CaravanRequestPlan plan = plans.get(mainRequest.getId());
         com.example.caravan.CaravanMod.LOGGER.info(
-            "CaravanProbe: plan ACTIVE req={} item={} count={} trades={} copies={}",
-            request.getId(), plan.item.getItemStack(), plan.count, plan.tradeIndices, plan.tradeCopies);
-        broadcastAccepted(manager, request.getId());
+            "CaravanProbe: main resolve callback req={} state={} planFound={} active={} delivering={}",
+            mainRequest.getId(), mainRequest.getState(), plan != null,
+            plan != null && plan.active, plan != null && plan.delivering);
+        if (plan == null || mainRequest.getState() != RequestState.IN_PROGRESS)
+        {
+            return;
+        }
+        if (plan.delivering)
+        {
+            manager.updateRequestState(mainRequest.getId(), RequestState.RESOLVED);
+            return;
+        }
+        if (plan.active && allTradeTasksReady(manager, plan))
+        {
+            // 极端时序：所有交易订单已完成但成品尚未在 checkCaravanPlans 中标记；等待下一次 tick。
+            com.example.caravan.CaravanMod.LOGGER.info(
+                "CaravanProbe: main ready but goods not marked ready yet req={}", mainRequest.getId());
+        }
+    }
+
+    /**
+     * 交易订单被重分配/取消时调用：若计划尚未进入成品交付，重新视为未就绪，
+     * 等待订单重新创建成本链或由取消主链清理。
+     */
+    public void onCaravanTradeTaskUnassigned(final IRequestManager manager, final IRequest<?> tradeRequest)
+    {
+        final CaravanRequestPlan plan = findPlanForTask(tradeRequest.getId());
+        if (plan != null && !plan.delivering && plan.active)
+        {
+            plan.active = false;
+            markDirty();
+            com.example.caravan.CaravanMod.LOGGER.info(
+                "CaravanProbe: trade task unassigned -> plan INACTIVE mainReq={} task={}",
+                plan.requestToken, tradeRequest.getId());
+        }
     }
 
     /**
@@ -1798,7 +1996,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
         }
         for (final CaravanRequestPlan plan : new ArrayList<>(plans.values()))
         {
-            if (!plan.active || plan.delivering)
+            if (plan.delivering)
             {
                 continue;
             }
@@ -1806,6 +2004,24 @@ public class CaravanTradeModule extends AbstractBuildingModule
             if (request == null || request.getState() != RequestState.IN_PROGRESS)
             {
                 continue;
+            }
+            if (!plan.active)
+            {
+                // 重载后或者交易订单刚完成成本链时，可能没有新的 resolver 回调；这里补一次就绪判定。
+                if (!plan.tradeTasks.isEmpty() && allTradeTasksReady(manager, plan))
+                {
+                    plan.active = true;
+                    markDirty();
+                    com.example.caravan.CaravanMod.LOGGER.info(
+                        "CaravanProbe: plan ACTIVE (checked ready) mainReq={} item={} count={} trades={} copies={} tasks={}",
+                        plan.requestToken, plan.item.getItemStack(), plan.count,
+                        plan.tradeIndices, plan.tradeCopies, plan.tradeTasks);
+                    broadcastAccepted(manager, plan.requestToken);
+                }
+                else
+                {
+                    continue;
+                }
             }
             final int have = countInHut(plan.item.getItemStack());
             final int alreadyReserved = reserved.getOrDefault(plan.item, 0);
@@ -1816,18 +2032,36 @@ public class CaravanTradeModule extends AbstractBuildingModule
             reserved.merge(plan.item, plan.count, Integer::sum);
             plan.delivering = true;
             com.example.caravan.CaravanMod.LOGGER.info(
-                "CaravanProbe: goods ready req={} item={} need={} hutHave={} reserved={} -> RESOLVED",
-                plan.requestToken, plan.item.getItemStack(), plan.count, have, alreadyReserved);
+                "CaravanProbe: goods ready req={} item={} need={} hutHave={} reserved={} tasks={} -> resolve trade tasks",
+                plan.requestToken, plan.item.getItemStack(), plan.count, have, alreadyReserved, plan.tradeTasks);
             try
             {
-                manager.updateRequestState(plan.requestToken, RequestState.RESOLVED);
+                boolean resolvedTask = false;
+                for (final IToken<?> taskToken : plan.tradeTasks)
+                {
+                    final IRequest<?> task = manager.getRequestForToken(taskToken);
+                    if (task != null && task.getState() == RequestState.IN_PROGRESS)
+                    {
+                        manager.updateRequestState(taskToken, RequestState.RESOLVED);
+                        resolvedTask = true;
+                    }
+                }
+                if (!resolvedTask)
+                {
+                    // 兼容没有交易订单的历史计划：直接把主请求交给原生 followup。
+                    final IRequest<?> main = manager.getRequestForToken(plan.requestToken);
+                    if (main != null && main.getState() == RequestState.IN_PROGRESS && !main.hasChildren())
+                    {
+                        manager.updateRequestState(plan.requestToken, RequestState.RESOLVED);
+                    }
+                }
                 markDirty();
             }
             catch (final Exception ex)
             {
                 plan.delivering = false;
                 com.example.caravan.CaravanMod.LOGGER.warn(
-                    "Caravan: 请求 {} 已备货但无法进入原生交付阶段", String.valueOf(plan.requestToken), ex);
+                    "CaravanProbe: goods ready but resolve trade task FAILED req={}", String.valueOf(plan.requestToken), ex);
             }
         }
     }
@@ -2239,7 +2473,8 @@ public class CaravanTradeModule extends AbstractBuildingModule
                 .getRequestManager().getFactoryController();
             for (final CaravanRequestPlan plan : plans.values())
             {
-                if (!plan.active)
+                // pending（尚未被 resolver 接手）不持久化；一旦主请求已接手，即使成本还没齐也要保存交易订单 token。
+                if (plan.tradeTasks.isEmpty() && !plan.active)
                 {
                     continue;
                 }
@@ -2252,6 +2487,12 @@ public class CaravanTradeModule extends AbstractBuildingModule
                 planTag.putIntArray("tradeCopies", plan.tradeCopies.stream().mapToInt(Integer::intValue).toArray());
                 planTag.putBoolean("bypassed", plan.bypassedCrafting);
                 planTag.putBoolean("delivering", plan.delivering);
+                final ListTag taskList = new ListTag();
+                for (final IToken<?> taskToken : plan.tradeTasks)
+                {
+                    taskList.add(controller.serializeTag(provider, taskToken));
+                }
+                planTag.put("tradeTasks", taskList);
                 planList.add(planTag);
             }
         }
@@ -2334,9 +2575,18 @@ public class CaravanTradeModule extends AbstractBuildingModule
                     indices.add(indexArray[i]);
                     copies.add(copyArray[i]);
                 }
+                final List<IToken<?>> tasks = new ArrayList<>();
+                for (final Tag taskTag : planTag.getList("tradeTasks", Tag.TAG_COMPOUND))
+                {
+                    final IToken<?> taskToken = (IToken<?>) controller.deserializeTag(provider, (CompoundTag) taskTag);
+                    if (taskToken != null)
+                    {
+                        tasks.add(taskToken);
+                    }
+                }
                 plans.put(requestToken, new CaravanRequestPlan(
                     requestToken, topToken != null ? topToken : requestToken,
-                    new ItemStorage(item.copyWithCount(1)), count, indices, copies,
+                    new ItemStorage(item.copyWithCount(1)), count, indices, copies, tasks,
                     planTag.getBoolean("bypassed"), true, planTag.getBoolean("delivering")));
             }
             catch (final Exception ignored)
