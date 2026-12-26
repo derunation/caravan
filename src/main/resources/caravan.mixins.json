@@ -9,7 +9,8 @@
   ],
   "client": [
     "client.CitizenWindowUtilsMixin",
-    "client.CitizenMeshCacheMixin"
+    "client.CitizenMeshCacheMixin",
+    "client.RequestTreeWindowModuleUpdateMixin"
   ],
   "minVersion": "0.8.5"
 }

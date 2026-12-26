@@ -110,7 +110,7 @@
   "com.caravan.gui.recall.away": "商队领袖正在交易中，请稍后再试。",
     "com.caravan.gui.resolver_name": "商队小屋",
     "com.caravan.request.trade.display": "%d * 商队交易：%s",
-    "com.caravan.request.trade.prefix": "%d× 商队交易 →",
+    "com.caravan.request.trade.prefix": "商队交易",
     "com.caravan.request.trade.short": "%1$s× 商队交易：%2$s → %3$s",
   "com.minecolonies.coremod.gui.townhall.stats.caravan_sold": "售出 %d 个 %s",
   "com.minecolonies.coremod.gui.townhall.stats.caravan_received": "获得 %d 个 %s",

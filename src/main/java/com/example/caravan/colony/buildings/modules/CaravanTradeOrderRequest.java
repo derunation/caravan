@@ -7,6 +7,7 @@ import com.minecolonies.api.colony.requestsystem.token.IToken;
 import com.minecolonies.core.colony.requestsystem.requests.AbstractRequest;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.List;
@@ -14,14 +15,18 @@ import java.util.List;
 /**
  * 商队交易订单在请求树中的显示：
  * <ul>
- *   <li>左侧图标：每次交易的成本物品及单次数量角标；</li>
- *   <li>文本：{@code 4× 商队交易 →}；</li>
- *   <li>右侧任务图标：每次交易的产出物品及单次数量角标。</li>
+ *   <li>左侧图标：原版 {@code empty_slot_emerald} 空槽纹理（作为“商队交易”类别图标）；</li>
+ *   <li>文本：{@code 商队交易}；</li>
+ *   <li>右侧任务图标：每次交易的产出物品及单次数量角标；成本图标由客户端装饰器补齐为
+ *       {@code [成本图标]→[产出图标]}。</li>
  * </ul>
  * 图标/角标由 MineColonies 的 RequestTreeWindowModule 基于 {@link IStackBasedTask} 自动绘制。
  */
 public class CaravanTradeOrderRequest extends AbstractRequest<CaravanTradeOrderRequestable> implements IStackBasedTask
 {
+    private static final ResourceLocation EMPTY_SLOT_EMERALD =
+        ResourceLocation.parse("minecraft:textures/item/empty_slot_emerald.png");
+
     public CaravanTradeOrderRequest(
         final IRequester requester,
         final IToken<?> token,
@@ -39,18 +44,27 @@ public class CaravanTradeOrderRequest extends AbstractRequest<CaravanTradeOrderR
             order.getTrades(), costsText(order.getCosts()), resultText(order.getResultStack()));
     }
 
-    /** 请求树左侧的物品图标使用成本物品；多种成本时 MineColonies 会自动轮播。 */
+    /**
+     * 请求树左侧不使用物品图标：返回空列表让 MineColonies 回退到 {@link #getDisplayIcon()}
+     * 的 Image 控件，从而显示原版 empty_slot_emerald 空槽纹理而不是具体成本物品。
+     */
     @Override
     public List<ItemStack> getDisplayStacks()
     {
-        return getRequest().getCosts();
+        return List.of();
+    }
+
+    @Override
+    public ResourceLocation getDisplayIcon()
+    {
+        return EMPTY_SLOT_EMERALD;
     }
 
     /** 请求树右侧的 IStackBasedTask 图标使用交易产出。 */
     @Override
     public MutableComponent getDisplayPrefix()
     {
-        return Component.translatable("com.caravan.request.trade.prefix", getRequest().getTrades());
+        return Component.translatable("com.caravan.request.trade.prefix");
     }
 
     @Override
