@@ -77,15 +77,9 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
             return false;
         }
         final CaravanTradeModule module = findModule(manager);
-        final boolean candidate = module != null
+        return module != null
             && (request.getRequest() instanceof CaravanTradeOrderRequestable
                 || module.isCaravanCandidate(request.getId()));
-        if (candidate)
-        {
-            com.example.caravan.CaravanMod.LOGGER.info(
-                "CaravanProbe: resolver.canResolve req={} item={} => true", request.getId(), request.getRequest());
-        }
-        return candidate;
     }
 
     @Override
@@ -98,8 +92,6 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
         }
         if (request.getRequest() instanceof CaravanTradeOrderRequestable order)
         {
-            com.example.caravan.CaravanMod.LOGGER.info(
-                "CaravanProbe: resolver.attempt tradeOrder req={} order={}", request.getId(), order);
             return module.createTradeCostChildren(manager, request, order, this);
         }
         if (!module.isCaravanCandidate(request.getId()))
@@ -107,8 +99,6 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
             return null;
         }
         // 主请求先创建一个原生“商队交易订单”子请求（用于 GUI 可视化和承载成本子链）。
-        com.example.caravan.CaravanMod.LOGGER.info(
-            "CaravanProbe: resolver.attempt main req={} item={} => create trade tasks", request.getId(), request.getRequest());
         return module.createTradeTasksForPlan(manager, request, this);
     }
 
@@ -122,16 +112,10 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
         }
         if (request.getRequest() instanceof CaravanTradeOrderRequestable)
         {
-            com.example.caravan.CaravanMod.LOGGER.info(
-                "CaravanProbe: resolver.resolve tradeOrder req={} state={} order={}",
-                request.getId(), request.getState(), request.getRequest());
             module.onCaravanTradeCostsReady(manager, request);
         }
         else
         {
-            com.example.caravan.CaravanMod.LOGGER.info(
-                "CaravanProbe: resolver.resolve main req={} state={} item={}",
-                request.getId(), request.getState(), request.getRequest());
             module.onCaravanMainReady(manager, request);
         }
     }
@@ -187,11 +171,8 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
     @Override
     public void onRequestedRequestComplete(final IRequestManager manager, final IRequest<?> request)
     {
-        // 本 resolver 作为 requester 的请求是它创建的 Delivery followup；
-        // 父请求的完成由 next colony tick 的 checkCaravanPlans 清理，不应在这里误删父计划。
-        com.example.caravan.CaravanMod.LOGGER.info(
-            "CaravanProbe: resolver.requesterCallback complete req={} state={} class={}",
-            request.getId(), request.getState(), request.getRequest().getClass().getSimpleName());
+        // 本 resolver 作为 requester 的请求包括交易订单、成本请求和最终 Delivery；
+        // 它们完成后的计划推进由 RequestHandler 的父链回调与 next colony tick 的 checkCaravanPlans 负责。
     }
 
     @Override
@@ -199,9 +180,6 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
     {
         // 取消 Delivery 时 MineColonies 的 onChildRequestCancelled 会 reassign 父请求，
         // 随后 onAssignedRequestBeingCancelled 会删除计划；若没有，则 next tick 会校验状态。
-        com.example.caravan.CaravanMod.LOGGER.info(
-            "CaravanProbe: resolver.requesterCallback cancelled req={} state={} class={}",
-            request.getId(), request.getState(), request.getRequest().getClass().getSimpleName());
     }
 
     private void removePlan(final IRequestManager manager, final IToken<?> token)

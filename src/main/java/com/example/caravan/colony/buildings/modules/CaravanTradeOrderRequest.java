@@ -64,7 +64,7 @@ public class CaravanTradeOrderRequest extends AbstractRequest<CaravanTradeOrderR
     @Override
     public MutableComponent getDisplayPrefix()
     {
-        return Component.translatable("com.caravan.request.trade.prefix");
+        return Component.translatable("com.caravan.request.trade.prefix", getRequest().getTrades());
     }
 
     @Override
