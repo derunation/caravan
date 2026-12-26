@@ -12,15 +12,32 @@ import com.minecolonies.api.colony.requestsystem.token.IToken;
 import com.minecolonies.core.colony.requestsystem.resolvers.core.AbstractRequestResolver;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
+
 import java.util.List;
 
 /**
- * 商队小屋的自定义请求解析方：当殖民地中某个建筑发出、且商队小屋有
- * 激活【按需】交易可产出的物品请求时，该 resolver 接单并把需求记录到
- * {@link CaravanTradeModule}，由商队下次出发执行交易、归来后交付并完成请求。
+ * 商队小屋的兜底 resolver。
+ *
+ * <p>它只在以下时机接手请求：原生工匠/仓库/重试解析方都已失败，请求真正下放到
+ * {@code StandardPlayerRequestResolver}，且 {@link CaravanTradeModule} 已为该请求或
+ * 其顶层可交付祖先建立了兜底计划。普通创建/分配流程中 {@link #canResolveRequest} 为
+ * false，因此不会抢原生解析方的请求。</p>
+ *
+ * <p>接手后，请求由商队通过交易备货；备好后模块只对本 resolver 自己的请求调用
+ * {@code updateRequestState(RESOLVED)}。随后 MineColonies 的
+ * {@code RequestHandler.onRequestResolved} 调用本 resolver 的
+ * {@link #getFollowupRequestForCompletion}，把标准 Delivery 挂为子请求并自动分配快递员。
+ * 全部 Delivery COMPLETED 后，父请求由原生 {@code onRequestCompleted} 自动 COMPLETED，
+ * 不再有私有 Delivery 映射、手动拆父子或强制完成其它解析方的请求。</p>
  */
 public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDeliverable>
 {
+    /**
+     * 只对计划候选生效，因此可以高于原生解析方优先级；这样原生取消子链后的
+     * reassignRequest 会优先选中本 resolver，而不会再次落回工匠解析方。
+     */
+    private static final int PRIORITY = 10000;
+
     public CaravanTradeRequestResolver(final ILocation location, final IToken<?> token)
     {
         super(location, token);
@@ -53,122 +70,133 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
     }
 
     @Override
-    public boolean canResolveRequest(
-        final IRequestManager manager,
-        final IRequest<? extends IDeliverable> request)
+    public boolean canResolveRequest(final IRequestManager manager, final IRequest<? extends IDeliverable> request)
     {
-        final IDeliverable deliverable = request.getRequest();
+        if (!(request.getRequest() instanceof IDeliverable))
+        {
+            return false;
+        }
+        final CaravanTradeModule module = findModule(manager);
+        return module != null
+            && (request.getRequest() instanceof CaravanTradeOrderRequestable
+                || module.isCaravanCandidate(request.getId()));
+    }
+
+    @Override
+    public List<IToken<?>> attemptResolveRequest(final IRequestManager manager, final IRequest<? extends IDeliverable> request)
+    {
         final CaravanTradeModule module = findModule(manager);
         if (module == null)
         {
-            return false;
+            return null;
         }
-        if (request.getRequest() instanceof CaravanTradeRequestable)
+        if (request.getRequest() instanceof CaravanTradeOrderRequestable order)
         {
-            return true;
+            return module.createTradeCostChildren(manager, request, order, this);
         }
-        if (module.isOnDemandRequestHandled(request.getId()))
+        if (!module.isCaravanCandidate(request.getId()))
         {
-            return false;
+            return null;
         }
-        if (module.isOnDemandRequestCompleted(request.getId()))
-        {
-            return false;
-        }
-        // 已下放的主请求不重新接入，避免“接入→下放”死循环。
-        if (module.isReleasedRequest(request.getId()))
-        {
-            return false;
-        }
-        // 商队只对其它建筑发出的“主请求”接单；商队小屋自身的售出品请求一律不接入，
-        // 避免重新接回自身请求形成递归链。
-        boolean selfRequest = false;
-        try
-        {
-            final com.minecolonies.api.colony.requestsystem.requester.IRequester requester = request.getRequester();
-            selfRequest = requester != null
-                && requester.getLocation().getInDimensionLocation()
-                    .equals(getLocation().getInDimensionLocation());
-        }
-        catch (final Exception ignored)
-        {
-            // 位置不可用时按可接单处理。
-        }
-        if (selfRequest)
-        {
-            return false;
-        }
-        if (!module.hasOnDemandOfferFor(deliverable))
-        {
-            return false;
-        }
-        return true;
+        // 主请求先创建一个原生“商队交易订单”子请求（用于 GUI 可视化和承载成本子链）。
+        return module.createTradeTasksForPlan(manager, request, this);
     }
 
     @Override
-    public List<IToken<?>> attemptResolveRequest(
-        final IRequestManager manager,
-        final IRequest<? extends IDeliverable> request)
+    public void resolveRequest(final IRequestManager manager, final IRequest<? extends IDeliverable> request)
     {
-        // 商队执行交易后直接交付，不创建子请求。
-        return List.of();
-    }
-
-    @Override
-    public void resolveRequest(
-        final IRequestManager manager,
-        final IRequest<? extends IDeliverable> request)
-    {
-        // "商队交易"标记子请求仅作显示/推进节点，由本解析方持有，不再为其建链。
-        if (request.getRequest() instanceof CaravanTradeRequestable)
+        final CaravanTradeModule module = findModule(manager);
+        if (module == null)
         {
             return;
         }
-        final CaravanTradeModule module = findModule(manager);
-        if (module != null)
+        if (request.getRequest() instanceof CaravanTradeOrderRequestable)
         {
-            module.adoptRequest(manager, request, request.getRequest());
+            module.onCaravanTradeCostsReady(manager, request);
+        }
+        else
+        {
+            module.onCaravanMainReady(manager, request);
+        }
+    }
+
+    /**
+     * 请求到达 RESOLVED 时由 MineColonies 调用。返回的标准 Delivery 请求会被
+     * RequestHandler 自动挂成该请求的子请求并分配快递员；快递员完成它们后父请求原生 COMPLETED。
+     */
+    @Override
+    public List<IRequest<?>> getFollowupRequestForCompletion(
+        final IRequestManager manager,
+        final IRequest<? extends IDeliverable> completedRequest)
+    {
+        final CaravanTradeModule module = findModule(manager);
+        if (module == null)
+        {
+            return null;
+        }
+        if (completedRequest.getRequest() instanceof CaravanTradeOrderRequestable)
+        {
+            // 交易订单完成代表交易已经执行；不产生自己的 Delivery，由主请求的成果交付链处理。
+            return null;
+        }
+        return module.createDeliveryFollowups(manager, completedRequest, this);
+    }
+
+    @Override
+    public void onAssignedRequestBeingCancelled(final IRequestManager manager, final IRequest<? extends IDeliverable> request)
+    {
+        if (request.getRequest() instanceof CaravanTradeOrderRequestable)
+        {
+            removeTradeTask(manager, request);
+        }
+        else
+        {
+            removePlan(manager, request.getId());
         }
     }
 
     @Override
-    public void onAssignedRequestBeingCancelled(
-        final IRequestManager manager,
-        final IRequest<? extends IDeliverable> request)
+    public void onAssignedRequestCancelled(final IRequestManager manager, final IRequest<? extends IDeliverable> request)
     {
-        removeRequest(manager, request);
+        if (request.getRequest() instanceof CaravanTradeOrderRequestable)
+        {
+            removeTradeTask(manager, request);
+        }
+        else
+        {
+            removePlan(manager, request.getId());
+        }
     }
 
     @Override
-    public void onAssignedRequestCancelled(
-        final IRequestManager manager,
-        final IRequest<? extends IDeliverable> request)
+    public void onRequestedRequestComplete(final IRequestManager manager, final IRequest<?> request)
     {
-        removeRequest(manager, request);
+        // 本 resolver 作为 requester 的请求包括交易订单、成本请求和最终 Delivery；
+        // 它们完成后的计划推进由 RequestHandler 的父链回调与 next colony tick 的 checkCaravanPlans 负责。
     }
 
     @Override
-    public void onRequestedRequestComplete(
-        final IRequestManager manager,
-        final IRequest<?> request)
+    public void onRequestedRequestCancelled(final IRequestManager manager, final IRequest<?> request)
     {
-        removeRequest(manager, request);
+        // 取消 Delivery 时 MineColonies 的 onChildRequestCancelled 会 reassign 父请求，
+        // 随后 onAssignedRequestBeingCancelled 会删除计划；若没有，则 next tick 会校验状态。
     }
 
-    @Override
-    public void onRequestedRequestCancelled(
-        final IRequestManager manager,
-        final IRequest<?> request)
-    {
-        removeRequest(manager, request);
-    }
-
-    private void removeRequest(final IRequestManager manager, final IRequest<?> request)
+    private void removePlan(final IRequestManager manager, final IToken<?> token)
     {
         final CaravanTradeModule module = findModule(manager);
         if (module != null)
         {
-            module.removeOnDemandRequest(manager, request.getId());
+            module.removeCaravanPlan(token);
+        }
+    }
+
+    private void removeTradeTask(final IRequestManager manager, final IRequest<?> request)
+    {
+        final CaravanTradeModule module = findModule(manager);
+        if (module != null)
+        {
+            module.onCaravanTradeTaskUnassigned(manager, request);
         }
     }
 
@@ -178,18 +206,15 @@ public class CaravanTradeRequestResolver extends AbstractRequestResolver<IDelive
         return true;
     }
 
-    /** 优先级 75：仓库（200）/工匠（125）优先，商队兜底，最后才是玩家（0）。 */
     @Override
     public int getPriority()
     {
-        return 75;
+        return PRIORITY;
     }
 
     /** 请求树中“处理中”一栏显示“商队小屋”。 */
     @Override
-    public MutableComponent getRequesterDisplayName(
-        final IRequestManager manager,
-        final IRequest<?> request)
+    public MutableComponent getRequesterDisplayName(final IRequestManager manager, final IRequest<?> request)
     {
         return Component.translatable("com.caravan.gui.resolver_name");
     }

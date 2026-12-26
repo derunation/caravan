@@ -55,60 +55,21 @@ public class BuildingCaravanLeader extends AbstractBuilding
     }
 
     /**
-     * 若该请求由商队自身 resolver 处理（商队交易标记等），
-     * 成果已在小屋存储中，无需再创建送达请求（避免本体为内部链生成
-     * “自己送自己”或“运送 64 雕纹石砖”之类的虚假运送任务）；
-     * 其它请求（如工匠生产售出物后送达商队小屋）由本体正常创建 Delivery。
-     */
-    @Override
-    public void onRequestedRequestComplete(final IRequestManager manager, final IRequest<?> request)
-    {
-        try
-        {
-            final var resolver = manager.getResolverForRequest(request.getId());
-            if (resolver instanceof com.example.caravan.colony.buildings.modules.CaravanTradeRequestResolver)
-            {
-                return;
-            }
-        }
-        catch (final Exception ignored)
-        {
-            // 解析方查询失败时按本体默认处理。
-        }
-        super.onRequestedRequestComplete(manager, request);
-    }
-
-    /**
-     * 取消 Delivery 时，会调用 requester（商队小屋）的 onRequestedRequestCancelled——
-     * 若该请求是本模块创建的成果运送，立即完成主请求（不依赖轮询与物品数量），
-     * 修复“快递员送达后主请求永不注销”的问题。
+     * 恢复 MineColonies 原生清理流程；保留兜底 catch，避免旧版本原生
+     * onRequestedRequestCancelled 在缺少市民请求映射时抛出的 NPE 中断请求清理。
+     * 不再把 Delivery 取消/完成当作商队成果已交付的信号。
      */
     @Override
     public void onRequestedRequestCancelled(final IRequestManager manager, final IRequest<?> request)
     {
         try
         {
-            final CaravanTradeModule module = getFirstModuleOccurance(CaravanTradeModule.class);
-            if (module != null)
-            {
-                module.handleDeliveryRequestFinished(manager, request);
-            }
-        }
-        catch (final Exception ignored)
-        {
-            // 处理失败时仍走本体默认清理。
-        }
-        try
-        {
             super.onRequestedRequestCancelled(manager, request);
         }
         catch (final Exception ignored)
         {
-            // MineColonies 1.1.1448 的 AbstractBuilding.onRequestedRequestCancelled 会直接对
-            // getCitizensByRequest().remove(request.getId()) 的返回值拆箱；商队 M/S 请求的
-            // requester 是商队小屋但该映射中没有记录时，remove 返回 null 抛 NPE。
-            // 这里不能让异常逃逸：RequestHandler 在 children.forEach 中通知 requester，
-            // 异常会中断剩余子请求的取消并跳过 cleanRequestData，留下残留请求链。
+            // 旧版 MineColonies 的 AbstractBuilding.onRequestedRequestCancelled 在缺少
+            // 市民请求映射记录时拆箱 null 抛 NPE；保持异常不逃逸，不中断原生取消/清理。
         }
     }
 

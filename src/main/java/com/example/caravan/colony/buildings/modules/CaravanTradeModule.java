@@ -102,7 +102,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
     private static final String TAG_QUANTITIES = "quantities";
     private static final String TAG_CUSTOM_NAMES = "customNames";
     private static final String TAG_OFFER_ORDER = "offerOrder";
-    private static final String TAG_RELEASED = "released";
+    private static final String TAG_PLANS = "caravanPlans";
 
     private final List<VillagerTradeEntry> villagers = new ArrayList<>();
     /** 设置键：村民 UUID + ":" + 条目序号。 */
@@ -117,67 +117,75 @@ public class CaravanTradeModule extends AbstractBuildingModule
      *  超过后每殖民地刻传送回领袖旁边。 */
     private static final int MEMBER_TELEPORT_DISTANCE_SQ = 100 * 100;
     /**
-     *  使用 LinkedHashMap 保持插入序（外部请求先、后接入的请求后），
-     *  供当前交易的行程选择。 */
-    private final Map<IToken<?>, OnDemandEntry> onDemandRequests = new LinkedHashMap<>();
+     * 商队 resolver 已接手（或即将由扫描器交给它）的请求计划。
+     * LinkedHashMap 保持接手顺序；同一物品有多个计划时按该顺序分配小屋库存和出发资源。
+     * 计划持久化到模块 NBT，重载后由原生 resolver 分配表继续接管。
+     */
+    private final Map<IToken<?>, CaravanRequestPlan> plans = new LinkedHashMap<>();
     private boolean resolverRegistered;
     private final Map<String, TradeMode> pendingModes = new HashMap<>();
     private final Map<String, Integer> pendingQuantities = new HashMap<>();
     /**
      *  玩家可在【交易列表】→【总览】中调整；【按需】交易按此顺序分配给请求。 */
     private final List<Integer> offerOrder = new ArrayList<>();
-    private final Set<IToken<?>> preparedNotified = new HashSet<>();
-    private final Set<IToken<?>> completedNotified = new HashSet<>();
     /**
      *  每次出行后重新创建售出物请求并试图执行（任务：标记为【重复】的交易持续工作）。 */
     private final Map<Integer, RepeatPlan> repeatPlans = new HashMap<>();
     /**
-     *  物品满足后创建本体 Delivery 子请求，快递员送达完成后再完成主请求，
-     *  避免“主请求直接注销、货物被取货机制收走”。 */
-    private final Map<IToken<?>, IToken<?>> finalDeliveries = new HashMap<>();
-    /**
-     *  在下一次商队交易归来前不再重复接入（避免“接入→下放”每殖民地刻死循环）。 */
-    private final Set<IToken<?>> releasedRequests = new HashSet<>();
-    /**
      *  行程进行中售出物可能已被提取到领袖/成员物品栏或成为模拟成果，
      *  此时“售出物不足”是正常状态，模块不得补建运送请求。 */
     private boolean tripActive;
-    private static final int TAKE_OVER_COOLDOWN_TICKS = 600;
-    /**
-     *  （请求结束前持续跟踪，用于识别“新下放”的精确时刻）。 */
-    private final Set<IToken<?>> downleveledSeen = new HashSet<>();
-    /**
-     *  token → 剩余冷却殖民地刻；冷却期内不再尝试（防止工匠抢回后每殖民地刻死循环），
-     *  冷却结束后允许再次尝试。 */
-    private final Map<IToken<?>, Integer> takeOverCooldowns = new HashMap<>();
-    /** 无头制作请求的定期扫描节流（殖民地刻，20 刻 = 1 秒）。 */
-    private int orphanScanTicks;
-    private static final int ORPHAN_SCAN_INTERVAL = 60;
+    private static final int MAX_ANCESTOR_DEPTH = 48;
 
     /**
-     * 单个按需请求的需求记录（公开供 resolver 生成后续送达请求）。
+     * 商队兜底计划。
      *
-     * @param item           该请求的物品与缺口（如 雕纹石砖 x64 / 绿宝石 x16）
-     * @param count          请求缺口数量
-     * @param sellable       该请求对应交易的售出物（成本物品，如 绿宝石 / 木棍）
-     * @param sellableCount  售出物总量上限（Σ 各分摊交易 单次成本 × 分配次数）
-     * @param sellableRequests 分摊售出物子请求 token 列表（每个分摊交易一个 S 节点）
-     * @param tradeMarker    商队交易标记子请求 token（M 节点）
-     * @param tradeCount     将要执行的总交易次数（M 节点显示）
-     * @param tradeIndices   分摊交易在平铺列表中的索引列表
-     * @param tradeCopies    每个分摊交易的副本数（与 tradeIndices 一一对应）
+     * <p>商队不再创建任何自定义标记请求（M/S）。计划只会对应一个由商队 resolver
+     * 真正拥有的原生请求（requestToken）：通常是下放到玩家手中的材料请求；若该材料
+     * 没有可交易报价，则是对应顶层成品请求（bypassedCrafting = true）。请求完成后由
+     * {@link CaravanTradeRequestResolver#getFollowupRequestForCompletion} 创建原生
+     * Delivery 子请求，后续 COMPLETED 完全由 MineColonies 推进。</p>
      */
-    public record OnDemandEntry(
-        ItemStorage item,
-        int count,
-        ItemStorage sellable,
-        int sellableCount,
-        List<IToken<?>> sellableRequests,
-        IToken<?> tradeMarker,
-        int tradeCount,
-        List<Integer> tradeIndices,
-        List<Integer> tradeCopies)
+    public static final class CaravanRequestPlan
     {
+        final IToken<?> requestToken;
+        /** 该请求所属的最高可交付祖先；用于保证同一条链上先交易材料、后兜底成品。 */
+        final IToken<?> topToken;
+        final ItemStorage item;
+        final int count;
+        final List<Integer> tradeIndices;
+        final List<Integer> tradeCopies;
+        final boolean bypassedCrafting;
+        /** 商队交易订单子请求（每个报价分配一个）；它们在请求树中承担可视化与成本推进。 */
+        final List<IToken<?>> tradeTasks;
+        /** 所有交易订单的成本子请求已满足，商队可以执行这些交易。 */
+        boolean active;
+        /** 交易已完成、成品已在商队小屋；商队正通过原生 Delivery 交付给原 requester。 */
+        boolean delivering;
+
+        CaravanRequestPlan(
+            final IToken<?> requestToken,
+            final IToken<?> topToken,
+            final ItemStorage item,
+            final int count,
+            final List<Integer> tradeIndices,
+            final List<Integer> tradeCopies,
+            final List<IToken<?>> tradeTasks,
+            final boolean bypassedCrafting,
+            final boolean active,
+            final boolean delivering)
+        {
+            this.requestToken = requestToken;
+            this.topToken = topToken;
+            this.item = item;
+            this.count = count;
+            this.tradeIndices = List.copyOf(tradeIndices);
+            this.tradeCopies = List.copyOf(tradeCopies);
+            this.tradeTasks = new ArrayList<>(tradeTasks);
+            this.bypassedCrafting = bypassedCrafting;
+            this.active = active;
+            this.delivering = delivering;
+        }
     }
 
     /** 重复交易执行计划：售出物请求 token（null = 已在仓库/背包，无需请求）、售出物与数量、副本数。 */
@@ -606,74 +614,19 @@ public class CaravanTradeModule extends AbstractBuildingModule
     }
 
     /**
-     * 按结果物品聚合缺口数量——只有标记为【按需】的交易会响应这些缺口。
+     * 当前仍等待商队交易的计划物品缺口，供 AI/保留量逻辑使用。
+     * 已进入原生 Delivery followup 阶段的计划不再保留（快递员需要从小屋取走它们）。
      */
     public Map<ItemStorage, Integer> getOnDemandDemand()
     {
         final Map<ItemStorage, Integer> demand = new HashMap<>();
-        // 优先：由自定义 resolver 已接单的请求（请求系统接入）。
-        for (final Map.Entry<IToken<?>, OnDemandEntry> entry : onDemandRequests.entrySet())
+        for (final CaravanRequestPlan plan : plans.values())
         {
-            if (completedNotified.contains(entry.getKey()))
+            if (!plan.active || plan.delivering)
             {
                 continue;
             }
-            demand.merge(entry.getValue().item(), entry.getValue().count(), Integer::sum);
-        }
-        try
-        {
-            final IColony colony = getBuilding() != null ? getBuilding().getColony() : null;
-            if (colony == null)
-            {
-                return demand;
-            }
-            final IRequestManager manager = colony.getRequestManager();
-            if (manager == null)
-            {
-                return demand;
-            }
-            final Set<IToken<?>> tokens = new HashSet<>();
-            tokens.addAll(manager.getPlayerResolver().getAllAssignedRequests());
-            tokens.addAll(manager.getRetryingRequestResolver().getAllAssignedRequests());
-            for (final IToken<?> token : tokens)
-            {
-                // 已由 resolver 接单并记录的请求不再扫描（避免重复计数）。
-                if (onDemandRequests.containsKey(token))
-                {
-                    continue;
-                }
-                // 等到下一次商队交易归来后由 recheckReleasedRequestsAfterReturn 重新检查。
-                if (releasedRequests.contains(token))
-                {
-                    continue;
-                }
-                final IRequest<?> request = manager.getRequestForToken(token);
-                if (request == null)
-                {
-                    continue;
-                }
-                final RequestState state = request.getState();
-                if (state != RequestState.CREATED && state != RequestState.REPORTED
-                    && state != RequestState.ASSIGNED && state != RequestState.IN_PROGRESS
-                    && state != RequestState.RESOLVED)
-                {
-                    continue;
-                }
-                if (!(request.getRequest() instanceof IDeliverable deliverable))
-                {
-                    continue;
-                }
-                if (!hasOnDemandOfferFor(deliverable))
-                {
-                    continue;
-                }
-                final ItemStack matched = findOnDemandResultFor(deliverable);
-                demand.merge(new ItemStorage(matched), Math.max(1, deliverable.getCount()), Integer::sum);
-            }
-        }
-        catch (final Exception ignored)
-        {
-            // 请求系统未就绪时返回空缺口。
+            demand.merge(plan.item, plan.count, Integer::sum);
         }
         return demand;
     }
@@ -763,277 +716,49 @@ public class CaravanTradeModule extends AbstractBuildingModule
         return Math.max(1, trades);
     }
 
-    public void recordOnDemandRequest(
-        final IToken<?> token,
-        final ItemStack result,
-        final int count,
-        final ItemStorage sellable,
-        final int sellableCount,
-        final List<IToken<?>> sellableRequests,
-        final IToken<?> tradeMarker,
-        final int tradeCount,
-        final List<Integer> tradeIndices,
-        final List<Integer> tradeCopies)
-    {
-        if (result == null || result.isEmpty() || count <= 0)
-        {
-            return;
-        }
-        if (onDemandRequests.containsKey(token))
-        {
-            return;
-        }
-        onDemandRequests.put(token, new OnDemandEntry(
-            new ItemStorage(result), count,
-            sellable, sellableCount,
-            sellableRequests, tradeMarker,
-            tradeCount, tradeIndices, tradeCopies));
-        markDirty();
-        try
-        {
-            final IRequestManager manager = getBuilding() != null && getBuilding().getColony() != null
-                ? getBuilding().getColony().getRequestManager() : null;
-            if (manager != null)
-            {
-                broadcastAccepted(manager, token);
-            }
-        }
-        catch (final Exception ignored)
-        {
-            // 通报失败不影响核心功能。
-        }
-    }
-
-    /** 商队接管请求时创建两个子请求：M 节点（A×商队交易）与 S 节点（B×售出物）。 */
-    public void adoptRequest(
-        final IRequestManager manager,
-        final IRequest<?> request,
-        final IDeliverable deliverable)
-    {
-        try
-        {
-            // 同一物品可由多个村民交易产出，按【总览】优先级顺序分摊。
-            final List<Integer> tradeIndices = new ArrayList<>();
-            final List<Integer> tradeCopies = new ArrayList<>();
-            final List<IToken<?>> sellableRequests = new ArrayList<>();
-            final List<ItemStorage> sellables = new ArrayList<>();
-            int remaining = Math.max(1, deliverable.getCount());
-            int totalTrades = 0;
-            // 旧实现用一个标量记录第一种售出物的已有量并跨交易扣减，
-            // 导致后续【不同种类】售出物的运送请求被错误减少（甚至完全不创建），
-            // 表现为“领袖/小屋已有部分售出品（数量不足）时不触发运送请求补充到足量”，
-            final Map<ItemStorage, Integer> alreadyHaveByItem = new HashMap<>();
-            final Map<ItemStorage, Integer> totalDemandByItem = new HashMap<>();
-            for (final int flat : getAvailableOffersInOrder())
-            {
-                if (remaining <= 0)
-                {
-                    break;
-                }
-                final TradeMode mode = getMode(flat);
-                if (mode != TradeMode.ON_DEMAND && mode != TradeMode.REPEAT)
-                {
-                    continue;
-                }
-                final TradeOfferData offer = getOffer(flat);
-                if (offer == null || !deliverable.matches(offer.result()))
-                {
-                    continue;
-                }
-                final int perTradeOut = Math.max(1, offer.result().getCount());
-                final int neededTrades = (remaining + perTradeOut - 1) / perTradeOut;
-                // 为硬上限；【重复】交易以玩家手动设置的交易数量为上限。
-                final int cap = mode == TradeMode.REPEAT
-                    ? Math.max(1, getCopiesFor(flat))
-                    : Math.max(1, offer.maxUses());
-                final int alloc = Math.min(neededTrades, cap);
-                if (alloc <= 0)
-                {
-                    continue;
-                }
-                final ItemStack sellable = offer.costs().isEmpty() ? ItemStack.EMPTY : offer.costs().get(0);
-                if (!sellable.isEmpty())
-                {
-                    final ItemStorage key = new ItemStorage(sellable);
-                    alreadyHaveByItem.computeIfAbsent(key, k -> countAvailableAnywhere(sellable));
-                    final int perTrade = Math.max(1, sellable.getCount());
-                    totalDemandByItem.merge(key, perTrade * alloc, Integer::sum);
-                }
-                tradeIndices.add(flat);
-                tradeCopies.add(alloc);
-                totalTrades += alloc;
-                remaining -= alloc * perTradeOut;
-            }
-            if (tradeIndices.isEmpty())
-            {
-                return;
-            }
-            final ItemStack matched = findProductionResultFor(deliverable);
-
-            // M 节点：商队交易标记（显示“A×商队交易”，A = 总交易次数）。
-            final IToken<?> markerToken = manager.createAndAssignRequest(
-                getBuilding().getRequester(),
-                new CaravanTradeRequestable(matched, Math.max(1, totalTrades)));
-            // 结构（与工匠的 主请求 → 配方 → 原料 一致）——只有 M 是主请求的子请求，
-            // 全部 S 挂在 M 下。这样 S 完成/取消时 minecolonies 只会遍历 M 的
-            // children（S 自己），主请求 children 始终保持干净（仅 M），
-            // 不会出现“S 送达后级联清理主请求其它 children / 残留失效 token 导致
-            // 快递员 NPE、手动取消失败”的问题。
-            try
-            {
-                final IRequest<?> marker = manager.getRequestForToken(markerToken);
-                if (marker != null)
-                {
-                    marker.setParent(request.getId());
-                    request.addChild(markerToken);
-                }
-            }
-            catch (final Exception ignored)
-            {
-                // 父子关系设置失败不影响请求本身。
-            }
-            // 已有量足够时直接可执行（不创建请求）。缺口请求可避免 minecolonies
-            // 因“已有量 ≥ 下限”而自动完成请求（不送货）导致的卡死循环。
-            final Map<ItemStorage, Integer> allocatedHave = new HashMap<>();
-            for (int i = 0; i < tradeIndices.size(); i++)
-            {
-                final int flat = tradeIndices.get(i);
-                final int alloc = tradeCopies.get(i);
-                final TradeOfferData offer = getOffer(flat);
-                if (offer == null || offer.costs().isEmpty())
-                {
-                    continue;
-                }
-                final ItemStack sellable = offer.costs().get(0);
-                final ItemStorage key = new ItemStorage(sellable);
-                if (alreadyHaveByItem.getOrDefault(key, 0) >= totalDemandByItem.getOrDefault(key, 0))
-                {
-                    // 已有量足够：记录售出物供“物品栏齐备”判定，不创建请求。
-                    if (!sellables.contains(key))
-                    {
-                        sellables.add(key);
-                    }
-                    continue;
-                }
-                final int perTrade = Math.max(1, sellable.getCount());
-                final int gross = perTrade * alloc;
-                final int remainingHave = Math.max(0,
-                    alreadyHaveByItem.getOrDefault(key, 0) - allocatedHave.getOrDefault(key, 0));
-                sellableRequests.add(createSellableRequestForTrade(
-                    manager, markerToken, flat, alloc, sellable, remainingHave));
-                allocatedHave.merge(key, Math.min(gross, remainingHave), Integer::sum);
-                sellables.add(key);
-            }
-            // firstSellable / sellableCount 须在 S 节点创建循环之后计算。
-            final ItemStack firstSellable = sellables.isEmpty() ? ItemStack.EMPTY : sellables.get(0).getItemStack();
-            final int sellableCount = firstSellable.isEmpty() ? 0 : firstSellable.getCount() * totalTrades;
-            recordOnDemandRequest(
-                request.getId(), matched, deliverable.getCount(),
-                firstSellable.isEmpty() ? null : new ItemStorage(firstSellable), sellableCount,
-                sellableRequests, markerToken, totalTrades, tradeIndices, tradeCopies);
-        }
-        catch (final Exception ex)
-        {
-            // 链创建失败不阻塞核心功能（请求仍可由其它途径处理）。
-            com.example.caravan.CaravanMod.LOGGER.warn(
-                "Caravan: 创建请求链失败（请求 {}）", String.valueOf(request.getId()), ex);
-        }
-    }
-
     /**
-     * 下限 = 单次成本（至少满足一次交易），上限 = 分摊需求 - 该售出物已有量
-     * （用户确认：请求售出品时应正确减去商队小屋已有的部分），
-     * 并挂到“商队交易”标记（M 节点）下（请求树显示 主请求 → M → S 流程链）。
-     * 注：仓库不足时请求会被自动判定“完成”（已有量 ≥ 下限），此时“至少一次
-     * 交易”就绪判定会按已有量创建交易，交易消耗后再由 rebuild 按新缺口补货。
-     */
-    private IToken<?> createSellableRequestForTrade(
-        final IRequestManager manager,
-        final IToken<?> parentToken,
-        final int flat,
-        final int alloc,
-        final ItemStack sellable,
-        final int alreadyHave)
-    {
-        final int perTrade = Math.max(1, sellable.getCount());
-        final int maxCount = Math.max(perTrade, perTrade * alloc - alreadyHave);
-        final IToken<?> sellableToken = manager.createAndAssignRequest(
-            getBuilding().getRequester(),
-            new com.minecolonies.api.colony.requestsystem.requestable.Stack(
-                sellable.copyWithCount(1), maxCount, perTrade));
-        try
-        {
-            final IRequest<?> sellableRequest = manager.getRequestForToken(sellableToken);
-            final IRequest<?> parent = manager.getRequestForToken(parentToken);
-            if (sellableRequest != null && parent != null)
-            {
-                sellableRequest.setParent(parentToken);
-                parent.addChild(sellableToken);
-            }
-        }
-        catch (final Exception ignored)
-        {
-            // 父子关系设置失败不影响请求本身。
-        }
-        return sellableToken;
-    }
-
-    /**
-     * <ul>
-     *   <li>主请求（非递归）：全部售出物子请求（S）送达完成才可执行，
-     *       多个主请求同时就绪时全部纳入行程；</li>
-     *   <li>重复交易计划中售出物已齐备的交易；</li>
-     *   <li>均无可用时返回绿宝石最低存量补充交易。</li>
-     * </ul>
+     * 当前商队需要执行的交易（商队兜底计划优先，其次重复交易与绿宝石存量补充）。
+     *
+     * <p>与旧实现最大的不同：商队不会再为请求创建“售出物”子请求。商队 resolver 接手请求后，
+     * AI 通过本方法拿到需要交易的报价，并像普通备货一样用原生 Stack 请求向小屋补齐交易成本。</p>
      */
     public List<Integer> getCurrentTradeIndices()
     {
         final List<Integer> result = new ArrayList<>();
-        // 1. 主请求（非递归重构）：全部售出物子请求送达完成才可执行；
-        //    多个主请求同时就绪时全部纳入本次行程。
-        for (final Map.Entry<IToken<?>, OnDemandEntry> mapEntry : onDemandRequests.entrySet())
+        final Map<ItemStorage, Integer> reservedInHut = new HashMap<>();
+        for (final CaravanRequestPlan plan : plans.values())
         {
-            final OnDemandEntry entry = mapEntry.getValue();
-            // 不再规划交易——快递员取走小屋中的成果后数量会短暂不足，
-            // 仅靠数量判定无法识别“已完成”，否则商队会重复交易同一请求。
-            if (completedNotified.contains(mapEntry.getKey()))
+            if (!plan.active || plan.delivering)
             {
                 continue;
             }
-            if (entry.sellable() == null || entry.sellableCount() <= 0)
+            // 同一物品有多个计划时，按接手顺序分配小屋中已有的成品；已经够数的计划不再出发。
+            final int have = countInHut(plan.item.getItemStack());
+            final int alreadyReserved = reservedInHut.getOrDefault(plan.item, 0);
+            if (have - alreadyReserved >= plan.count)
             {
+                reservedInHut.put(plan.item, alreadyReserved + plan.count);
                 continue;
             }
-            // 同一交易——否则商队会在等待 Delivery 期间再次领取订单、重复交易浪费。
-            if (countAvailableAnywhere(entry.item().getItemStack()) >= entry.count())
+            for (final int idx : plan.tradeIndices)
             {
-                continue;
-            }
-            if (allSellableRequestsDone(entry))
-            {
-                // 防止平铺索引（flatIndex）因村民重录/顺序变化发生偏移后误匹配到
-                // 其它交易（如将重复交易“绿宝石→玻璃”误当作链交易执行 16 次）。
-                for (final int idx : entry.tradeIndices())
+                final TradeOfferData offer = getOffer(idx);
+                if (offer == null || !ItemStackUtils.compareItemStacksIgnoreStackSize(
+                    offer.result(), plan.item.getItemStack()))
                 {
-                    final TradeOfferData offer = getOffer(idx);
-                    if (offer != null && ItemStackUtils.compareItemStacksIgnoreStackSize(
-                        offer.result(), entry.item().getItemStack()))
-                    {
-                        if (!result.contains(idx))
-                        {
-                            result.add(idx);
-                        }
-                    }
+                    continue;
+                }
+                if (!result.contains(idx))
+                {
+                    result.add(idx);
                 }
             }
         }
-        // 2. 重复/单次交易计划：售出物已齐备时可执行。
-        // 玩家手动设置的【单次】/【重复】交易默认不执行；但【产出物与请求售出物
-        // 相同】的重复交易仍保留执行——例如请求书架需要绿宝石时，纸→绿宝石的
-        // 重复交易继续补充绿宝石（否则请求与存量补充会被同时取消、流程变慢）。
+        // 重复/单次交易计划：售出物已齐备时可执行。存在商队保底计划时，只有
+        // 能产出计划交易所需成本的重复交易才同时执行，避免抢占商队要用的交易次数。
         for (final Map.Entry<Integer, RepeatPlan> entry : new ArrayList<>(repeatPlans.entrySet()))
         {
-            if (onDemandRequests.isEmpty() || repeatPlanProducesRequestSellable(entry.getKey()))
+            if (plans.isEmpty() || repeatPlanProducesRequestSellable(entry.getKey()))
             {
                 final RepeatPlan plan = entry.getValue();
                 if (plan.sellable() != null
@@ -1046,8 +771,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
                 }
             }
         }
-        // 3. 存量补充：小屋绿宝石低于最低存量时，产出绿宝石的交易按【总览】优先级
-        //    分摊补充——单个交易达到村民单次交易上限（maxUses）后由下一个交易继续。
+        // 存量补充：小屋绿宝石低于最低存量时，产出绿宝石的交易按【总览】优先级分摊。
         int emeraldRemaining = emeraldStockGap();
         if (emeraldRemaining > 0)
         {
@@ -1078,7 +802,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
 
     private boolean repeatPlanProducesRequestSellable(final int flatIndex)
     {
-        if (onDemandRequests.isEmpty())
+        if (plans.isEmpty())
         {
             return true;
         }
@@ -1087,49 +811,57 @@ public class CaravanTradeModule extends AbstractBuildingModule
         {
             return false;
         }
-        for (final OnDemandEntry demand : onDemandRequests.values())
+        for (final CaravanRequestPlan plan : plans.values())
         {
-            if (demand.sellable() != null
-                && ItemStackUtils.compareItemStacksIgnoreStackSize(
-                    demand.sellable().getItemStack(), offer.result()))
+            if (!plan.active || plan.delivering)
             {
-                return true;
+                continue;
+            }
+            for (final int idx : plan.tradeIndices)
+            {
+                final TradeOfferData trade = getOffer(idx);
+                if (trade == null)
+                {
+                    continue;
+                }
+                for (final ItemStack cost : trade.costs())
+                {
+                    if (ItemStackUtils.compareItemStacksIgnoreStackSize(cost, offer.result()))
+                    {
+                        return true;
+                    }
+                }
             }
         }
         return false;
     }
 
     /**
-     *  重复交易返回计划副本数（受 maxUses 硬上限）；存量补充按总览顺序分摊。 */
+     * 某个报价在本次行程中的副本数。
+     * 商队兜底计划使用接手时分配的副本数，交易成本由 AI 的原生备货请求补齐。
+     */
     public int getCurrentTradeCopies(final int flatIndex)
     {
-        for (final OnDemandEntry entry : onDemandRequests.values())
+        for (final CaravanRequestPlan plan : plans.values())
         {
-            final int at = entry.tradeIndices().indexOf(flatIndex);
+            if (!plan.active || plan.delivering)
+            {
+                continue;
+            }
+            final int at = plan.tradeIndices.indexOf(flatIndex);
             if (at >= 0)
             {
                 final TradeOfferData offer = getOffer(flatIndex);
                 if (offer != null && ItemStackUtils.compareItemStacksIgnoreStackSize(
-                    offer.result(), entry.item().getItemStack()))
+                    offer.result(), plan.item.getItemStack()))
                 {
-                    final int allocated = entry.tradeCopies().get(at);
-                    // 先执行 floor(已有/单次成本) 次交易，消耗后由健康检查补货。
-                    if (entry.sellable() == null)
-                    {
-                        return Math.max(1, allocated);
-                    }
-                    final int perTradeCost = Math.max(1, entry.sellable().getItemStack().getCount());
-                    final int have = countAvailableAnywhere(entry.sellable().getItemStack());
-                    final int feasible = have / perTradeCost;
-                    // 返回 0，让行程规划等待补货（避免生成无法执行的空副本）。
-                    return Math.min(allocated, Math.max(0, feasible));
+                    return Math.max(1, plan.tradeCopies.get(at));
                 }
             }
         }
         final RepeatPlan plan = repeatPlans.get(flatIndex);
         if (plan != null)
         {
-            // 否则一次出行执行次数远超村民交易可用次数（如 4 组绿宝石 = 256 次交易）。
             final TradeOfferData offer = getOffer(flatIndex);
             final int cap = offer != null ? Math.max(1, offer.maxUses()) : Integer.MAX_VALUE;
             return Math.max(1, Math.min(plan.copies(), cap));
@@ -1137,7 +869,6 @@ public class CaravanTradeModule extends AbstractBuildingModule
         final int emeraldGap = emeraldStockGap();
         if (emeraldGap > 0)
         {
-            // 返回该交易本次分配到的次数（单个交易达到村民单次交易上限后由下一个继续）。
             int remaining = emeraldGap;
             for (final int flat : getAvailableOffersInOrder())
             {
@@ -1237,660 +968,23 @@ public class CaravanTradeModule extends AbstractBuildingModule
             && state != RequestState.FAILED;
     }
 
-    /**
-     * （而非等到交易标记完成），并【直接完成该请求】（解除子请求关系后置 RESOLVED，
-     * 本体自动转 COMPLETED）——否则请求链依赖“子请求全部完成”的级联，
-     * 而部分售出物子请求（如殖民地无法生产的木棍）永远无人完成，父请求将卡死。
-     * 同时输出“售出物运送完成”信息。
-     */
-    private void checkCompletedBroadcasts()
+    /** 交易完成后调用：【单次】转为【禁用】，【重复】保持不变。 */
+    public void markCompleted(final int flatIndex)
     {
-        final IRequestManager manager = getBuilding() != null && getBuilding().getColony() != null
-            ? getBuilding().getColony().getRequestManager() : null;
-        if (manager == null)
+        if (getMode(flatIndex) == TradeMode.SINGLE)
         {
-            return;
-        }
-        checkPreparedBroadcasts();
-        for (final Map.Entry<IToken<?>, OnDemandEntry> entry : new ArrayList<>(onDemandRequests.entrySet()))
-        {
-            final OnDemandEntry demand = entry.getValue();
-            if (allSellableRequestsDone(demand)
-                && countInHut(demand.item().getItemStack()) >= demand.count())
+            final int[] resolved = resolveOffer(flatIndex);
+            if (resolved != null)
             {
-                completeTradeMarker(manager, demand.tradeMarker());
-            }
-            if (!completedNotified.contains(entry.getKey())
-                && countInHut(demand.item().getItemStack()) >= demand.count())
-            {
-                completedNotified.add(entry.getKey());
-                broadcastCompleted(manager, entry.getKey());
-            }
-            // 外部请求：创建/检测本体 Delivery（商队小屋 → 请求方），快递员送达完成
-            //          后再完成主请求；注意成品被快递员取走后小屋计数会短暂不足，
-            //          此时【必须】继续检测 Delivery 完成状态，否则主请求永不注销。
-            // 商队小屋自身的内部链请求：无需送达，直接完成。
-            final boolean itemReady = countInHut(demand.item().getItemStack()) >= demand.count();
-            if (itemReady || finalDeliveries.containsKey(entry.getKey()))
-            {
-                final IRequest<?> request = manager.getRequestForToken(entry.getKey());
-                if (request != null && request.getRequester() != null
-                    && !request.getRequester().getLocation().getInDimensionLocation()
-                        .equals(getBuilding().getPosition()))
-                {
-                    ensureFinalDelivery(manager, entry.getKey(), demand, request);
-                }
-                else if (itemReady)
-                {
-                    completeRequestDirectly(manager, entry.getKey());
-                }
-            }
-        }
-    }
-
-    private boolean allSellableRequestsDone(final OnDemandEntry demand)
-    {
-        // 快递员送达（RESOLVED）或级联取消后会把 S 请求对象清理出请求系统
-        // （cleanRequestData），仅检查 S 请求状态会导致“运送到达后永远检测
-        // 不到完成、商队交易任务不创建”（getRequestForToken 返回 null）。
-        if (demand.sellable() == null)
-        {
-            return true; // 无售出物（交易无成本）→ 直接可执行。
-        }
-        // 时直接视为“已齐备”——否则交易完成后售出物被消耗（如 9 绿宝石支付掉），
-        // 数量判定恒 false，导致“商队交易”标记（M）永远无法完成、只能被注销。
-        if (demand.sellableRequests().isEmpty())
-        {
-            return true;
-        }
-        // 只送达 39）时，只要满足【至少一次交易】的售出物量就视为“可执行”——
-        // 商队先按已有量创建交易（能交易几次做几次），消耗后再由健康检查按新缺口
-        // 补建售出物请求，避免“部分送达后永远无法创建交易”的卡死。
-        final int perTradeReady = Math.max(1, demand.sellableCount() / Math.max(1, demand.tradeCount()));
-        return countAvailableAnywhere(demand.sellable().getItemStack()) >= perTradeReady;
-    }
-
-    /**
-     * 若殖民地无法提供售出品（请求停留在重试/玩家解析方、被取消/失败或已消失），
-     * 则注销 S 与“商队交易”标记（M）并把主请求【下放】回请求系统
-     * （主请求仍留在重试/玩家解析方，由玩家处理；下次商队归来后再检查是否重新接入）。
-     */
-    private void checkAdoptedRequestHealth()
-    {
-        final IRequestManager manager = getBuilding() != null && getBuilding().getColony() != null
-            ? getBuilding().getColony().getRequestManager() : null;
-        if (manager == null)
-        {
-            return;
-        }
-        final StringBuilder sDetail = new StringBuilder();
-        for (final Map.Entry<IToken<?>, OnDemandEntry> entry : new ArrayList<>(onDemandRequests.entrySet()))
-        {
-            // 清理接入记录并级联注销残留子请求，避免记录悬挂导致重复规划交易。
-            final IRequest<?> mainRequest = manager.getRequestForToken(entry.getKey());
-            if (mainRequest == null)
-            {
-                // 主请求对象已消失：直接清理记录并级联注销残留子请求。
-                removeOnDemandRequest(manager, entry.getKey());
-                continue;
-            }
-            final RequestState mainState = mainRequest.getState();
-            if (mainState == RequestState.CANCELLED || mainState == RequestState.FAILED
-                || mainState == RequestState.OVERRULED || mainState == RequestState.COMPLETED
-                || mainState == RequestState.RESOLVED)
-            {
-                removeOnDemandRequest(manager, entry.getKey());
-                continue;
-            }
-            // 不再做任何售出物检查/补建——成品可能已被快递员取走（小屋计数短暂
-            // 不足），此时补建售出物请求会引发“额外交易→再送售出物”循环，
-            // 并导致主请求无法结单。
-            if (completedNotified.contains(entry.getKey()))
-            {
-                continue;
-            }
-            final OnDemandEntry demand = entry.getValue();
-            if (demand.sellable() == null || demand.sellableRequests().isEmpty())
-            {
-                // 不再补建售出物请求——否则交易完成后会再次创建 S 子请求
-                // （表现为“请求链里多出一个 9 绿宝石 S 节点”）。
-                if (countAvailableAnywhere(demand.item().getItemStack()) >= demand.count())
-                {
-                    continue;
-                }
-                // 但之后售出物可能被消耗/取走——存量再次不足时补建售出物运送请求，
-                // 保证“小屋存储/物品栏有部分售出品时仍会触发运送请求补充到足量”。
-                // 物品栏或成为模拟成果，补建会导致“出发后快递员再次运送售出物”。
-                if (!tripActive
-                    && demand.sellable() != null
-                    && countAvailableAnywhere(demand.sellable().getItemStack())
-                        < Math.max(1, demand.sellableCount() / Math.max(1, demand.tradeCount())))
-                {
-                    final List<IToken<?>> created = new ArrayList<>();
-                    final Map<ItemStorage, Integer> allocatedHave = new HashMap<>();
-                    for (int i = 0; i < demand.tradeIndices().size(); i++)
-                    {
-                        final int flat = demand.tradeIndices().get(i);
-                        final int alloc = demand.tradeCopies().get(i);
-                        final TradeOfferData offer = getOffer(flat);
-                        if (offer == null || offer.costs().isEmpty())
-                        {
-                            continue;
-                        }
-                        final ItemStack sellable = offer.costs().get(0);
-                        final ItemStorage key = new ItemStorage(sellable);
-                        final int remainingHave = Math.max(0,
-                            countAvailableAnywhere(sellable) - allocatedHave.getOrDefault(key, 0));
-                        final int gross = Math.max(1, sellable.getCount()) * alloc;
-                        created.add(createSellableRequestForTrade(
-                            manager, demand.tradeMarker(), flat, alloc, sellable, remainingHave));
-                        allocatedHave.merge(key, Math.min(gross, remainingHave), Integer::sum);
-                    }
-                    if (!created.isEmpty())
-                    {
-                        onDemandRequests.put(entry.getKey(), new OnDemandEntry(
-                            demand.item(), demand.count(), demand.sellable(), demand.sellableCount(),
-                            created, demand.tradeMarker(), demand.tradeCount(),
-                            demand.tradeIndices(), demand.tradeCopies()));
-                        markDirty();
-                    }
-                }
-                continue; // 无需售出物运送（或已有量足够）→ 等待交易执行。
-            }
-            // 售出物已有量满足至少一次交易时即可分批执行。
-            final int perTradeReady = Math.max(1, demand.sellableCount() / Math.max(1, demand.tradeCount()));
-            if (countAvailableAnywhere(demand.sellable().getItemStack()) >= perTradeReady)
-            {
-                continue;
-            }
-            // 不再检查售出物——交易成本（售出物）已作为交易消耗，S 请求对象也
-            // 可能在送达后被系统清理；旧实现此时误判“殖民地无法提供售出品”
-            // 而释放主请求，随后重新接入（主请求落到重试/玩家解析方）导致
-            // 完成流程异常、重复“已接到请求”通报、主请求无法注销。
-            if (countAvailableAnywhere(demand.item().getItemStack()) >= demand.count())
-            {
-                continue;
-            }
-            boolean unfulfillable = false;
-            boolean anyActive = false;   // 仍有分配中/运送中的 S 请求。
-            boolean anyEnded = false;    // 存在已结束（完成/取消/已清理）的 S 请求。
-            for (final IToken<?> sellableToken : demand.sellableRequests())
-            {
-                final IRequest<?> sellable = manager.getRequestForToken(sellableToken);
-                if (sellable == null)
-                {
-                    sDetail.append('[').append(String.valueOf(sellableToken)).append(" 已清理]");
-                    // S 请求对象已被系统清理（快递员送达 RESOLVED / 级联取消后
-                    // cleanRequestData）——视为“已结束”，由循环后的数量判定决定
-                    // 补建还是下放。
-                    anyEnded = true;
-                    continue;
-                }
-                final RequestState state = sellable.getState();
-                sDetail.append('[').append(String.valueOf(sellableToken)).append(' ')
-                    .append(state).append(']');
-                if (state == RequestState.COMPLETED || state == RequestState.RESOLVED
-                    || state == RequestState.CANCELLED || state == RequestState.FAILED
-                    || state == RequestState.OVERRULED)
-                {
-                    anyEnded = true; // 已结束（送达/取消/失败）。
-                    continue;
-                }
-                if (state == RequestState.IN_PROGRESS)
-                {
-                    anyActive = true; // 快递员运送中 → 继续等待。
-                    continue;
-                }
-                if (state == RequestState.ASSIGNED && isHeldByRetryingOrPlayer(manager, sellableToken))
-                {
-                    unfulfillable = true;
-                    break;
-                }
-                anyActive = true; // 仍处于分配流程（CREATED/REPORTED）或被真实解析方持有。
-            }
-            if (unfulfillable)
-            {
-                releaseRequest(manager, entry.getKey(), demand);
-            }
-            else if (!tripActive && !anyActive && anyEnded)
-            {
-                // 售出物数量仍不足——弹性请求（min=单次成本）在部分满足时会被
-                rebuildSellableRequests(manager, entry.getKey(), demand);
-            }
-        }
-    }
-
-    /**
-     * 按分摊交易重新创建 S 运送请求（挂到 M 节点下），并更新接入记录。
-     * 重建前先清理 M 节点 children 中的失效 token，避免后续子请求完成时
-     * minecolonies 遍历到已清理的请求触发 NPE。
-     */
-    private void rebuildSellableRequests(
-        final IRequestManager manager,
-        final IToken<?> token,
-        final OnDemandEntry demand)
-    {
-        // 清空 M 节点 children 中的旧 S 请求（无论是否已清理）——
-        // 旧 S 已完成/取消后若仍挂在 M 下，新 S 完成时 minecolonies 会遍历
-        // M 的全部 children 并级联取消，通知 requester（商队小屋）时
-        // Map.remove(旧 S) 返回 null 触发 NPE。
-        try
-        {
-            final IRequest<?> marker = manager.getRequestForToken(demand.tradeMarker());
-            if (marker != null)
-            {
-                for (final IToken<?> child : new ArrayList<>(marker.getChildren()))
-                {
-                    try
-                    {
-                        final IRequest<?> childRequest = manager.getRequestForToken(child);
-                        if (childRequest != null)
-                        {
-                            childRequest.setParent(null);
-                        }
-                        marker.removeChild(child);
-                    }
-                    catch (final Exception ignored)
-                    {
-                        // 单个子请求清理失败不影响整体。
-                    }
-                }
-            }
-        }
-        catch (final Exception ignored)
-        {
-            // 标记可能已被清理。
-        }
-        final List<IToken<?>> created = new ArrayList<>();
-        final Map<ItemStorage, Integer> allocatedHave = new HashMap<>();
-        for (int i = 0; i < demand.tradeIndices().size(); i++)
-        {
-            final int flat = demand.tradeIndices().get(i);
-            final int alloc = demand.tradeCopies().get(i);
-            final TradeOfferData offer = getOffer(flat);
-            if (offer == null || offer.costs().isEmpty())
-            {
-                continue;
-            }
-            // 保证每轮重建缺口递减、最终补齐，不再出现“部分送达后立即自动完成”死循环。
-            final ItemStack sellable = offer.costs().get(0);
-            final ItemStorage key = new ItemStorage(sellable);
-            final int remainingHave = Math.max(0,
-                countAvailableAnywhere(sellable) - allocatedHave.getOrDefault(key, 0));
-            final int gross = Math.max(1, sellable.getCount()) * alloc;
-            created.add(createSellableRequestForTrade(
-                manager, demand.tradeMarker(), flat, alloc, sellable, remainingHave));
-            allocatedHave.merge(key, Math.min(gross, remainingHave), Integer::sum);
-        }
-        if (!created.isEmpty())
-        {
-            onDemandRequests.put(token, new OnDemandEntry(
-                demand.item(), demand.count(), demand.sellable(), demand.sellableCount(),
-                created, demand.tradeMarker(), demand.tradeCount(),
-                demand.tradeIndices(), demand.tradeCopies()));
-            markDirty();
-        }
-    }
-
-    private boolean isHeldByRetryingOrPlayer(final IRequestManager manager, final IToken<?> token)
-    {
-        try
-        {
-            final IRequestResolver<?> resolver = manager.getResolverForRequest(token);
-            return resolver instanceof IRetryingRequestResolver
-                || resolver instanceof IPlayerRequestResolver;
-        }
-        catch (final Exception ignored)
-        {
-            return false;
-        }
-    }
-
-    /**
-     * 移除接入记录并把主请求加入“已下放”集合——主请求本身保留在请求系统
-     * （重试/玩家解析方），直到下一次商队归来后重新检查。
-     */
-    private void releaseRequest(
-        final IRequestManager manager,
-        final IToken<?> token,
-        final OnDemandEntry demand)
-    {
-        for (final IToken<?> sellableToken : demand.sellableRequests())
-        {
-            cancelChainRequest(manager, sellableToken);
-        }
-        if (demand.tradeMarker() != null)
-        {
-            cancelChainRequest(manager, demand.tradeMarker());
-        }
-        onDemandRequests.remove(token);
-        finalDeliveries.remove(token);
-        releasedRequests.add(token);
-        markDirty();
-    }
-
-    /**
-     * 主请求重新检查：有匹配的【按需】交易则再次接入（创建售出物子请求），
-     * 否则继续保持下放状态。
-     */
-    public void recheckReleasedRequestsAfterReturn()
-    {
-        final IRequestManager manager = getBuilding() != null && getBuilding().getColony() != null
-            ? getBuilding().getColony().getRequestManager() : null;
-        if (manager == null)
-        {
-            return;
-        }
-        final BlockPos hutPos = getBuilding() != null ? getBuilding().getPosition() : null;
-        for (final IToken<?> token : new ArrayList<>(releasedRequests))
-        {
-            final IRequest<?> request = manager.getRequestForToken(token);
-            if (request == null || request.getRequester() == null)
-            {
-                releasedRequests.remove(token); // 请求已消失。
-                continue;
-            }
-            final RequestState state = request.getState();
-            if (state == RequestState.COMPLETED || state == RequestState.CANCELLED
-                || state == RequestState.OVERRULED || state == RequestState.FAILED
-                || state == RequestState.RESOLVED)
-            {
-                releasedRequests.remove(token); // 请求已结束。
-                continue;
-            }
-            if (!(request.getRequest() instanceof IDeliverable deliverable))
-            {
-                releasedRequests.remove(token);
-                continue;
-            }
-            if (completedNotified.contains(token))
-            {
-                releasedRequests.remove(token);
-                continue;
-            }
-            // 商队小屋自身请求不接入（递归已删除）。
-            try
-            {
-                if (hutPos != null && request.getRequester().getLocation()
-                    .getInDimensionLocation().equals(hutPos))
-                {
-                    releasedRequests.remove(token);
-                    continue;
-                }
-            }
-            catch (final Exception ignored)
-            {
-                // 位置不可用时继续判断。
-            }
-            if (hasOnDemandOfferFor(deliverable))
-            {
-                releasedRequests.remove(token);
-                adoptRequest(manager, request, deliverable);
-            }
-        }
-        markDirty();
-    }
-
-    /** 完成“商队交易”标记子请求（M 节点）——售出物齐备且物品满足时调用。 */
-    private void completeTradeMarker(final IRequestManager manager, final IToken<?> markerToken)
-    {
-        if (markerToken == null)
-        {
-            return;
-        }
-        try
-        {
-            final IRequest<?> marker = manager.getRequestForToken(markerToken);
-            if (marker != null)
-            {
-                final OnDemandEntry markerDemand = onDemandRequests.values().stream()
-                    .filter(entry -> markerToken.equals(entry.tradeMarker()))
-                    .findFirst().orElse(null);
-                // M 完成后可能被系统清理（cleanRequestData），若 S 仍挂在 M 下，
-                // S 之后完成时 onChildRequestCancelled 会因父请求（M）已消失而 NPE。
-                for (final IToken<?> child : new ArrayList<>(marker.getChildren()))
-                {
-                    try
-                    {
-                        final IRequest<?> childRequest = manager.getRequestForToken(child);
-                        // M 下除商队自己的 S 请求外，任何制作链子请求都应取消而不是简单解除父子，
-                        // 否则它们会变成无头请求并继续占用工匠。
-                        if (childRequest != null
-                            && markerDemand != null
-                            && !markerDemand.sellableRequests().contains(child))
-                        {
-                            cancelChainRequest(manager, child);
-                            continue;
-                        }
-                        if (childRequest != null)
-                        {
-                            childRequest.setParent(null);
-                        }
-                        marker.removeChild(child);
-                    }
-                    catch (final Exception ignored)
-                    {
-                        // 子请求可能已清理。
-                    }
-                }
-                // 完成/取消流程会遍历父请求 children，提前移除可避免失效 token 残留。
-                try
-                {
-                    if (marker.hasParent())
-                    {
-                        final IRequest<?> parent = manager.getRequestForToken(marker.getParent());
-                        if (parent != null && parent.getChildren().contains(markerToken))
-                        {
-                            parent.removeChild(markerToken);
-                        }
-                        marker.setParent(null);
-                    }
-                }
-                catch (final Exception ignored)
-                {
-                    // 父子关系维护失败不影响标记完成。
-                }
-                final RequestState state = marker.getState();
-                if (state == RequestState.CREATED || state == RequestState.ASSIGNED
-                    || state == RequestState.IN_PROGRESS)
-                {
-                    manager.updateRequestState(markerToken, RequestState.RESOLVED);
-                }
-            }
-        }
-        catch (final Exception ex)
-        {
-            // 标记可能已被清理。
-            com.example.caravan.CaravanMod.LOGGER.warn(
-                "Caravan: 完成商队交易标记 {} 失败", String.valueOf(markerToken), ex);
-        }
-    }
-
-    /**
-     * 请求方建筑），快递员送达（COMPLETED）后再完成主请求。
-     */
-    private void ensureFinalDelivery(
-        final IRequestManager manager,
-        final IToken<?> token,
-        final OnDemandEntry demand,
-        final IRequest<?> request)
-    {
-        try
-        {
-            final IToken<?> existing = finalDeliveries.get(token);
-            if (existing != null)
-            {
-                final IRequest<?> delivery = manager.getRequestForToken(existing);
-                if (delivery == null)
-                {
-                    finalDeliveries.remove(token);
-                    // 或取消后 cleanRequestData 移除）——此时无论小屋中物品是否还在
-                    // （快递员取货后小屋可能已空），都直接完成主请求；成果已由
-                    // 快递员送达请求方。避免“送货到达后主请求永不注销”。
-                    detachDeliveryFromRequest(manager, token, existing);
-                    completeRequestDirectly(manager, token);
-                }
-                else if (delivery.getState() == RequestState.RESOLVED
-                    || delivery.getState() == RequestState.COMPLETED)
-                {
-                    // 本体快递员送达后 Delivery 状态为 RESOLVED（随后被清理）。
-                    finalDeliveries.remove(token);
-                    detachDeliveryFromRequest(manager, token, existing);
-                    completeRequestDirectly(manager, token);
-                }
-                else
-                {
-                    // 仍在运送中——等待送达（不输出周期日志）。
-                }
-                return;
-            }
-            final ItemStack stack = demand.item().getItemStack().copy();
-            stack.setCount(demand.count());
-            final ILocation start = getBuilding().getRequester().getLocation();
-            final ILocation target = request.getRequester().getLocation();
-            // 旧实现误用原请求方（如信箱 PostBox），快递员送达后请求系统通知
-            // requester 的 onRequestedRequestCancelled，而信箱的记录中没有该 token，
-            // AbstractBuilding.onRequestedRequestCancelled 里 Map.remove() 返回 null
-            // 触发 NPE，快递员 AI 被暂停（Pausing Citizen ... because of error）。
-            final IToken<?> deliveryToken = manager.createAndAssignRequest(getBuilding().getRequester(),
-                new Delivery(start, target, stack,
-                    AbstractDeliverymanRequestable.getMaxBuildingPriority(false)));
-            // 子请求完成/取消时会遍历父请求全部 children 并 reassign 父请求，
-            // 挂父子后（即使 children 干净）Delivery 完成也会触发主请求重新分配，
-            // 导致商队再次接单、请求链无法结单。送达完成由回调
-            // （BuildingCaravanLeader.onRequestedRequestCancelled）与 finalDeliveries
-            // 轮询双重检测。
-            finalDeliveries.put(token, deliveryToken);
-        }
-        catch (final Exception ex)
-        {
-            // 创建失败时下轮重试。
-            com.example.caravan.CaravanMod.LOGGER.warn(
-                "Caravan: 创建成果运送任务失败（请求 {}）", String.valueOf(token), ex);
-        }
-    }
-
-    private void detachDeliveryFromRequest(
-        final IRequestManager manager,
-        final IToken<?> mainToken,
-        final IToken<?> deliveryToken)
-    {
-        try
-        {
-            final IRequest<?> main = manager.getRequestForToken(mainToken);
-            if (main != null && main.getChildren().contains(deliveryToken))
-            {
-                main.removeChild(deliveryToken);
-            }
-            final IRequest<?> delivery = manager.getRequestForToken(deliveryToken);
-            if (delivery != null)
-            {
-                delivery.setParent(null);
-            }
-        }
-        catch (final Exception ignored)
-        {
-            // 清理失败不影响主请求完成。
-        }
-    }
-
-    /**
-     * 通知时调用——若通知的请求是本模块创建的成果运送（Delivery），
-     * 立即完成主请求（不依赖轮询），并从主请求 children 移除 Delivery。
-     *
-     * @return true 表示该请求是商队成果运送并已处理。
-     */
-    public boolean handleDeliveryRequestFinished(
-        final IRequestManager manager,
-        final IRequest<?> deliveryRequest)
-    {
-        IToken<?> mainToken = null;
-        for (final Map.Entry<IToken<?>, IToken<?>> entry : finalDeliveries.entrySet())
-        {
-            if (entry.getValue().equals(deliveryRequest.getId()))
-            {
-                mainToken = entry.getKey();
-                break;
-            }
-        }
-        if (mainToken == null)
-        {
-            return false;
-        }
-        finalDeliveries.remove(mainToken);
-        detachDeliveryFromRequest(manager, mainToken, deliveryRequest.getId());
-        completeRequestDirectly(manager, mainToken);
-        return true;
-    }
-
-    /** 直接完成某请求——解除全部子请求关系后置 RESOLVED，由本体自动转 COMPLETED。 */
-    private void completeRequestDirectly(final IRequestManager manager, final IToken<?> token)
-    {
-        try
-        {
-            final IRequest<?> request = manager.getRequestForToken(token);
-            if (request == null)
-            {
-                onDemandRequests.remove(token);
-                releasedRequests.remove(token);
-                takeOverCooldowns.remove(token);
+                modes.put(settingKey(villagers.get(resolved[0]).villagerId(), resolved[1]), TradeMode.DISABLED);
                 markDirty();
-                return;
             }
-            // 解除子请求关系（子请求各自独立，不再阻塞父请求完成）；
-            // 子请求对象可能已被清理（getRequestForToken 返回 null），
-            // 此时也必须从父请求子列表中移除，否则 hasChildren 恒为 true，
-            // 置 RESOLVED 后会被本体 onRequestResolved 卡在 FOLLOWUP_IN_PROGRESS。
-            for (final IToken<?> child : new ArrayList<>(request.getChildren()))
-            {
-            cancelChainRequest(manager, child);
-            }
-            final RequestState state = request.getState();
-            if (state == RequestState.RESOLVED || state == RequestState.COMPLETED)
-            {
-                onDemandRequests.remove(token);
-                releasedRequests.remove(token);
-                takeOverCooldowns.remove(token);
-                markDirty();
-                return;
-            }
-            // ASSIGNED → RESOLVED 可能不合法，先经 IN_PROGRESS 再 RESOLVED。
-            try
-            {
-                manager.updateRequestState(token, RequestState.IN_PROGRESS);
-            }
-            catch (final Exception ignored)
-            {
-                // 已是 IN_PROGRESS 或其它状态时忽略。
-            }
-            manager.updateRequestState(token, RequestState.RESOLVED);
-            // 记录由 requester/resolver 回调清理，此处兜底移除。
-            onDemandRequests.remove(token);
-            releasedRequests.remove(token);
-            takeOverCooldowns.remove(token);
-            markDirty();
         }
-        catch (final Exception ex)
-        {
-            // 状态流转失败时保持现状（下轮重试）。
-            com.example.caravan.CaravanMod.LOGGER.warn(
-                "Caravan: 直接完成请求 {} 失败", String.valueOf(token), ex);
-        }
-    }
-
-    public boolean isOnDemandRequestHandled(final IToken<?> token)
-    {
-        return onDemandRequests.containsKey(token);
-    }
-
-    public boolean isReleasedRequest(final IToken<?> token)
-    {
-        return releasedRequests.contains(token);
     }
 
     public int getOnDemandEntryCount()
     {
-        return onDemandRequests.size();
+        return plans.size();
     }
 
     public int getRepeatPlanCount()
@@ -1908,14 +1002,15 @@ public class CaravanTradeModule extends AbstractBuildingModule
         tripActive = active;
     }
 
-    public boolean isOnDemandRequestCompleted(final IToken<?> token)
-    {
-        return completedNotified.contains(token);
-    }
-
     public boolean hasPendingOnDemandRequests()
     {
-        return !onDemandRequests.isEmpty();
+        return !plans.isEmpty();
+    }
+
+    /** 只有商队扫描器已为该请求建立计划的 token 才允许商队 resolver 接手。 */
+    public boolean isCaravanCandidate(final IToken<?> token)
+    {
+        return plans.containsKey(token);
     }
 
     public ItemStack findProductionResultFor(final IDeliverable deliverable)
@@ -1936,23 +1031,19 @@ public class CaravanTradeModule extends AbstractBuildingModule
         return ItemStack.EMPTY;
     }
 
-    /**
-     * “【商队】已接到来自[XXX]的[YYY×Z]请求。”
-     */
+    /** “【商队】已接到来自[XXX]的[YYY×Z]请求。” */
     public void broadcastAccepted(final IRequestManager manager, final IToken<?> originalToken)
     {
         try
         {
             final IRequest<?> request = manager.getRequestForToken(originalToken);
-            final OnDemandEntry demand = onDemandRequests.get(originalToken);
-            if (request == null || demand == null)
+            final CaravanRequestPlan plan = plans.get(originalToken);
+            if (request == null || plan == null)
             {
                 return;
             }
-            final String requester = requesterName(manager, request);
-            final String item = demand.item().getItemStack().getHoverName().getString();
             broadcast(Component.translatable("com.caravan.chat.accepted",
-                requester, item, demand.count()));
+                requesterName(manager, request), plan.item.getItemStack().getHoverName().getString(), plan.count));
         }
         catch (final Exception ignored)
         {
@@ -1960,56 +1051,19 @@ public class CaravanTradeModule extends AbstractBuildingModule
         }
     }
 
-    /**
-     * “【商队】来自[XXX]的[YYY×Z]请求将在下次出发时进行交易。”
-     */
-    public void broadcastPrepared(final IRequestManager manager, final ItemStack result, final int count)
-    {
-        try
-        {
-            for (final Map.Entry<IToken<?>, OnDemandEntry> entry : onDemandRequests.entrySet())
-            {
-                if (preparedNotified.contains(entry.getKey()))
-                {
-                    continue;
-                }
-                if (!ItemStackUtils.compareItemStacksIgnoreStackSize(
-                    entry.getValue().item().getItemStack(), result))
-                {
-                    continue;
-                }
-                final IRequest<?> request = manager.getRequestForToken(entry.getKey());
-                if (request == null)
-                {
-                    continue;
-                }
-                preparedNotified.add(entry.getKey());
-                broadcast(Component.translatable("com.caravan.chat.prepared",
-                    requesterName(manager, request),
-                    result.getHoverName().getString(), count));
-            }
-        }
-        catch (final Exception ignored)
-        {
-            // 通报失败不影响核心功能。
-        }
-    }
-
-    /**
-     *  “【商队】来自[XXX]的[YYY×Z]请求已完成。” */
+    /** “【商队】来自[XXX]的[YYY×Z]请求已完成。” */
     public void broadcastCompleted(final IRequestManager manager, final IToken<?> originalToken)
     {
         try
         {
             final IRequest<?> request = manager.getRequestForToken(originalToken);
-            final OnDemandEntry demand = onDemandRequests.get(originalToken);
-            if (request == null || demand == null)
+            final CaravanRequestPlan plan = plans.get(originalToken);
+            if (request == null || plan == null)
             {
                 return;
             }
             broadcast(Component.translatable("com.caravan.chat.completed",
-                requesterName(manager, request),
-                demand.item().getItemStack().getHoverName().getString(), demand.count()));
+                requesterName(manager, request), plan.item.getItemStack().getHoverName().getString(), plan.count));
         }
         catch (final Exception ignored)
         {
@@ -2061,48 +1115,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
         }
     }
 
-    /**
-     * 由商队领袖 AI 在备货阶段周期性调用；每个请求只通报一次。
-     */
-    /**
-     * “将在下次出发时进行交易”——不依赖 AI 的 80 刻节拍，避免商队立即出发时漏通报。
-     */
-    public void checkPreparedBroadcasts()
-    {
-        try
-        {
-            if (onDemandRequests.isEmpty())
-            {
-                return;
-            }
-            final IRequestManager manager = getBuilding() != null ? getBuilding().getColony().getRequestManager() : null;
-            if (manager == null)
-            {
-                return;
-            }
-            for (final Map.Entry<IToken<?>, OnDemandEntry> entry : new ArrayList<>(onDemandRequests.entrySet()))
-            {
-                if (preparedNotified.contains(entry.getKey()))
-                {
-                    continue;
-                }
-                final OnDemandEntry demand = entry.getValue();
-                final ItemStack wanted = demand.item().getItemStack();
-                // 时不通报、不创建交易）才通报“将在下次出发时交易”。
-                if (wanted.isEmpty() || !allSellableRequestsDone(demand))
-                {
-                    continue;
-                }
-                broadcastPrepared(manager, wanted, demand.count());
-            }
-        }
-        catch (final Exception ignored)
-        {
-            // 通报失败不影响核心功能。
-        }
-    }
-
-    /** 统计某物品在小屋存储与商队全部在编市民背包中的总数量。 */
+    /** 统计某物品在小屋存储与商队全部在编市民背包中的总数量（仅用于 REPEAT/存量逻辑）。 */
     private int countAvailableAnywhere(final ItemStack item)
     {
         int count = 0;
@@ -2140,10 +1153,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
         return count;
     }
 
-    /**
-     * “请求完成”通报与完成流程必须以小屋实际到货为准，不能包含领袖/成员
-     * 物品栏（交易归来、物品仍在背包时不应提前通报）。
-     */
+    /** 商队保底请求的交付只认小屋实际到货，不包含领袖/成员背包里的物品。 */
     private int countInHut(final ItemStack item)
     {
         try
@@ -2159,98 +1169,6 @@ public class CaravanTradeModule extends AbstractBuildingModule
         return 0;
     }
 
-    public void removeOnDemandRequest(final IToken<?> token)
-    {
-        releasedRequests.remove(token);
-        takeOverCooldowns.remove(token);
-        if (onDemandRequests.remove(token) != null)
-        {
-            finalDeliveries.remove(token);
-            markDirty();
-        }
-    }
-
-    /**
-     * （售出物请求 S 与商队交易标记 M）——否则手动取消请求后，因请求创建的交易
-     * 不会同时取消（备货阶段取消请求时同步取消交易）。
-     */
-    public void removeOnDemandRequest(final IRequestManager manager, final IToken<?> token)
-    {
-        releasedRequests.remove(token);
-        takeOverCooldowns.remove(token);
-        final OnDemandEntry entry = onDemandRequests.remove(token);
-        if (entry != null)
-        {
-            for (final IToken<?> sellableToken : entry.sellableRequests())
-            {
-                cancelChainRequest(manager, sellableToken);
-            }
-            if (entry.tradeMarker() != null)
-            {
-                cancelChainRequest(manager, entry.tradeMarker());
-            }
-            finalDeliveries.remove(token);
-            markDirty();
-        }
-    }
-
-    /**
-     * 取消请求链上的单个子请求（已结束/已清理的忽略），并【级联取消】其全部子请求——
-     * 手动取消主请求时从最底端子请求开始向上逐级注销（售出物 S、交易标记 M），
-     * 无需逐层取消；每个被注销的 S 请求对应的交易由 AI 备货同步移除。
-     */
-    private void cancelChainRequest(final IRequestManager manager, final IToken<?> token)
-    {
-        try
-        {
-            final IRequest<?> request = manager.getRequestForToken(token);
-            if (request == null)
-            {
-                return;
-            }
-            // minecolonies 的取消/完成路径（RequestHandler.onChildRequestCancelled）
-            // 会遍历父请求的全部 children 并对每个 child 调用 onRequestCancelledDirectly；
-            // 若 children 里残留已被 cleanRequestData 清理的失效 token，
-            // 会在 onRequestCancelledDirectly 中 NPE（getRequestForToken 返回 null），
-            // 导致快递员 AI 卡死（Pausing Citizen ... because of error）与
-            // 玩家手动取消请求失败。
-            try
-            {
-                if (request.hasParent())
-                {
-                    final IRequest<?> parent = manager.getRequestForToken(request.getParent());
-                    if (parent != null && parent.getChildren().contains(token))
-                    {
-                        parent.removeChild(token);
-                    }
-                    request.setParent(null);
-                }
-            }
-            catch (final Exception ignored)
-            {
-                // 父子关系维护失败不影响取消本身。
-            }
-            for (final IToken<?> child : new ArrayList<>(request.getChildren()))
-            {
-                cancelChainRequest(manager, child);
-            }
-            final RequestState state = request.getState();
-            if (state != RequestState.COMPLETED
-                && state != RequestState.CANCELLED
-                && state != RequestState.OVERRULED
-                && state != RequestState.FAILED
-                && state != RequestState.RESOLVED)
-            {
-                manager.updateRequestState(token, RequestState.CANCELLED);
-            }
-        }
-        catch (final Exception ignored)
-        {
-            // 令牌可能已失效。
-        }
-    }
-
-    /** 统计容器内匹配物品的总数量。 */
     private static int countInHandler(final IItemHandler handler, final ItemStorage item)
     {
         int count = 0;
@@ -2265,17 +1183,781 @@ public class CaravanTradeModule extends AbstractBuildingModule
         return count;
     }
 
-    /** 交易完成后调用：【单次】转为【禁用】，【重复】保持不变。 */
-    public void markCompleted(final int flatIndex)
+    // ---------------------------------------------------------------------
+    // 商队兜底接管：原生请求树规划
+    // ---------------------------------------------------------------------
+
+    private record TopDeliverable(IToken<?> token, IDeliverable deliverable)
     {
-        if (getMode(flatIndex) == TradeMode.SINGLE)
+    }
+
+    /**
+     * 玩家解析方持有的、仍处于可重分配状态的 IDeliverable 请求；排除商队小屋自己发出的请求。
+     */
+    private boolean isPlayerFallbackRequest(final IRequest<?> request, final BlockPos hutPos)
+    {
+        if (request == null || request.getRequester() == null
+            || !(request.getRequest() instanceof IDeliverable))
         {
-            final int[] resolved = resolveOffer(flatIndex);
-            if (resolved != null)
+            return false;
+        }
+        final RequestState state = request.getState();
+        if (state != RequestState.ASSIGNED && state != RequestState.IN_PROGRESS)
+        {
+            return false;
+        }
+        return !isHutRequester(request, hutPos);
+    }
+
+    private boolean isHutRequester(final IRequest<?> request, final BlockPos hutPos)
+    {
+        try
+        {
+            return hutPos != null && request.getRequester() != null
+                && request.getRequester().getLocation().getInDimensionLocation().equals(hutPos);
+        }
+        catch (final Exception ignored)
+        {
+            return false;
+        }
+    }
+
+    /**
+     * 沿原生父链找到最高的 IDeliverable 请求。
+     * 对研究费用这类非 IDeliverable 主请求下的 Stack，最高的 IDeliverable 就是大学发出的费用请求；
+     * 对工匠的原生材料链，最高层是原始气泡请求（Requester 为真正需要该产物的建筑）。
+     */
+    private TopDeliverable findTopDeliverable(final IRequestManager manager, final IRequest<?> request)
+    {
+        TopDeliverable top = null;
+        IRequest<?> current = request;
+        int depth = 0;
+        while (current != null && depth++ < MAX_ANCESTOR_DEPTH)
+        {
+            if (current.getRequest() instanceof IDeliverable deliverable)
             {
-                modes.put(settingKey(villagers.get(resolved[0]).villagerId(), resolved[1]), TradeMode.DISABLED);
+                top = new TopDeliverable(current.getId(), deliverable);
+            }
+            if (!current.hasParent())
+            {
+                break;
+            }
+            current = manager.getRequestForToken(current.getParent());
+        }
+        return top;
+    }
+
+    /**
+     * 为原生 IDeliverable 请求分配【按需】交易。只使用 ON_DEMAND 报价（REPEAT 仍由独立的重复交易功能处理）。
+     * 必须能够凑足整个请求数量，否则返回 null，让请求继续留在玩家手上。
+     */
+    private CaravanRequestPlan buildPlanFor(
+        final IToken<?> requestToken,
+        final IToken<?> topToken,
+        final IDeliverable deliverable,
+        final boolean bypassedCrafting)
+    {
+        int remaining = Math.max(1, deliverable.getCount());
+        final List<Integer> indices = new ArrayList<>();
+        final List<Integer> copies = new ArrayList<>();
+        ItemStack result = ItemStack.EMPTY;
+        for (final int flat : getAvailableOffersInOrder())
+        {
+            if (remaining <= 0)
+            {
+                break;
+            }
+            if (getMode(flat) != TradeMode.ON_DEMAND)
+            {
+                continue;
+            }
+            final TradeOfferData offer = getOffer(flat);
+            if (offer == null || offer.result().isEmpty() || !deliverable.matches(offer.result()))
+            {
+                continue;
+            }
+            final int perTradeOut = Math.max(1, offer.result().getCount());
+            final int neededTrades = (remaining + perTradeOut - 1) / perTradeOut;
+            final int cap = Math.max(1, offer.maxUses());
+            final int alloc = Math.min(neededTrades, cap);
+            if (alloc <= 0)
+            {
+                continue;
+            }
+            if (result.isEmpty())
+            {
+                result = offer.result().copyWithCount(1);
+            }
+            indices.add(flat);
+            copies.add(alloc);
+            remaining -= alloc * perTradeOut;
+        }
+        if (result.isEmpty() || remaining > 0)
+        {
+            return null;
+        }
+        return new CaravanRequestPlan(requestToken, topToken, new ItemStorage(result),
+            Math.max(1, deliverable.getCount()), indices, copies, List.of(), bypassedCrafting, false, false);
+    }
+
+    /** 该顶层请求下是否已有商队计划（直接交易缺料的计划或兜底成品的计划）。 */
+    private boolean hasPlanUnderTop(final IToken<?> topToken)
+    {
+        for (final CaravanRequestPlan plan : plans.values())
+        {
+            if (plan.topToken.equals(topToken))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isFinishedState(final RequestState state)
+    {
+        return state == RequestState.COMPLETED || state == RequestState.CANCELLED || state == RequestState.FAILED
+            || state == RequestState.OVERRULED || state == RequestState.RECEIVED;
+    }
+
+    /**
+     * 检查顶层请求下是否存在不经过“玩家手中且不可交易缺料”的其它仍开放分支。
+     * 例如 c2 还在仓库快递/重试解析方处理，而 c3 已下放玩家且不可交易：
+     * 此时应等待 c2 的原生流程结束，而不是立刻取消整条链去交易成品 M。
+     *
+     * @param blockedPath 从顶层直接子请求到各个玩家手中不可交易叶子的路径（含叶子，不含顶层）
+     */
+    private boolean hasOpenSideBranch(
+        final IRequestManager manager,
+        final IToken<?> parentToken,
+        final Set<IToken<?>> blockedPath)
+    {
+        final IRequest<?> parent = manager.getRequestForToken(parentToken);
+        if (parent == null)
+        {
+            return false;
+        }
+        for (final IToken<?> childToken : parent.getChildren())
+        {
+            final IRequest<?> child = manager.getRequestForToken(childToken);
+            if (child == null)
+            {
+                continue;
+            }
+            if (!blockedPath.contains(childToken) && !isFinishedState(child.getState()))
+            {
+                return true;
+            }
+            if (blockedPath.contains(childToken) && hasOpenSideBranch(manager, childToken, blockedPath))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 把一个玩家/重试解析方持有的请求通过原生 reassign 交给商队 resolver。
+     * 接手成功的标志是主请求已被商队 resolver 持有，并且 attemptResolveRequest 已创建交易订单子请求。
+     * 注意 plan.active 表示“所有交易订单的成本已满足、可以出发交易”，不是“已接手”。
+     */
+    private boolean tryTakeOver(final IRequestManager manager, final IRequest<?> request, final CaravanRequestPlan plan)
+    {
+        plans.put(request.getId(), plan);
+        try
+        {
+            manager.reassignRequest(request.getId(), Collections.emptyList());
+            if (!plan.tradeTasks.isEmpty() && manager.getResolverForRequest(request.getId()) instanceof CaravanTradeRequestResolver)
+            {
+                return true;
+            }
+            plans.remove(request.getId(), plan);
+            return false;
+        }
+        catch (final Exception ex)
+        {
+            plans.remove(request.getId(), plan);
+            com.example.caravan.CaravanMod.LOGGER.warn(
+                "Caravan: 无法从玩家解析方接手请求 {}", String.valueOf(request.getId()), ex);
+            return false;
+        }
+    }
+
+    /**
+     * 每殖民地刻扫描一次“玩家兜底”解析方（StandardPlayerRequestResolver + RetryingRequestResolver）。
+     * MineColonies 的请求 UI 会把两者都显示为 Player：前者是真正下放到玩家，
+     * 后者是原生重试队列；两者都不属于能完成请求的仓库/工匠等解析方。
+     * <ol>
+     *   <li>第一轮：玩家手里的请求本身有按需报价 → 直接交易该请求（典型的缺料叶子 c2）；</li>
+     *   <li>第二轮：玩家手里的请求无可交易项，但其顶层 IDeliverable 祖先（成品 M）有按需报价，
+     *       且该祖先下当前没有可交易缺料的计划 → 用原生取消/重分配把顶层请求交给商队，直接交易成品。</li>
+     * </ol>
+     * 仓库/工匠/生产解析方仍持有的请求不会出现在这里。
+     */
+    private void scanFallbackResolverRequests(final IRequestManager manager)
+    {
+        try
+        {
+            final BlockPos hutPos = getBuilding() != null ? getBuilding().getPosition() : null;
+            final List<IToken<?>> playerTokens = new ArrayList<>(manager.getPlayerResolver().getAllAssignedRequests());
+            final List<IToken<?>> retryingTokens = new ArrayList<>(manager.getRetryingRequestResolver().getAllAssignedRequests());
+            final List<IToken<?>> fallbackTokens = new ArrayList<>();
+            for (final IToken<?> token : playerTokens)
+            {
+                if (!fallbackTokens.contains(token))
+                {
+                    fallbackTokens.add(token);
+                }
+            }
+            for (final IToken<?> token : retryingTokens)
+            {
+                if (!fallbackTokens.contains(token))
+                {
+                    fallbackTokens.add(token);
+                }
+            }
+
+            for (final IToken<?> token : fallbackTokens)
+            {
+                if (plans.containsKey(token))
+                {
+                    continue;
+                }
+                final IRequest<?> request = manager.getRequestForToken(token);
+                if (!isPlayerFallbackRequest(request, hutPos))
+                {
+                    continue;
+                }
+                final IDeliverable deliverable = (IDeliverable) request.getRequest();
+                if (!hasOnDemandOfferFor(deliverable))
+                {
+                    continue;
+                }
+                final TopDeliverable top = findTopDeliverable(manager, request);
+                final CaravanRequestPlan plan = buildPlanFor(token, top != null ? top.token() : token, deliverable, false);
+                if (plan != null)
+                {
+                    tryTakeOver(manager, request, plan);
+                }
+            }
+
+            final Map<IToken<?>, List<IToken<?>>> blockedByTop = new LinkedHashMap<>();
+            for (final IToken<?> token : fallbackTokens)
+            {
+                if (plans.containsKey(token))
+                {
+                    continue;
+                }
+                final IRequest<?> request = manager.getRequestForToken(token);
+                if (!isPlayerFallbackRequest(request, hutPos))
+                {
+                    continue;
+                }
+                final IDeliverable deliverable = (IDeliverable) request.getRequest();
+                if (hasOnDemandOfferFor(deliverable))
+                {
+                    // 可交易缺料优先；即使因报价次数不足未能建立计划，也不越过它去交易成品。
+                    continue;
+                }
+                final TopDeliverable top = findTopDeliverable(manager, request);
+                if (top == null || top.token().equals(token))
+                {
+                    continue;
+                }
+                blockedByTop.computeIfAbsent(top.token(), k -> new ArrayList<>()).add(token);
+            }
+
+            for (final IToken<?> topToken : blockedByTop.keySet())
+            {
+                if (plans.containsKey(topToken) || hasPlanUnderTop(topToken))
+                {
+                    continue; // 同一链上先补充可交易材料。
+                }
+                final IRequest<?> topRequest = manager.getRequestForToken(topToken);
+                if (topRequest == null || topRequest.getRequester() == null
+                    || topRequest.getChildren().isEmpty()
+                    || isHutRequester(topRequest, hutPos)
+                    || !(topRequest.getRequest() instanceof IDeliverable topDeliverable))
+                {
+                    continue;
+                }
+                if (!hasOnDemandOfferFor(topDeliverable))
+                {
+                    continue;
+                }
+                // 计算从顶层到这些不可交易叶子的路径；路径外仍有开放的原生分支时继续等待。
+                final Set<IToken<?>> blockedPath = new HashSet<>(blockedByTop.get(topToken));
+                for (final IToken<?> leafToken : blockedByTop.get(topToken))
+                {
+                    IRequest<?> cursor = manager.getRequestForToken(leafToken);
+                    int depth = 0;
+                    while (cursor != null && cursor.hasParent() && depth++ < MAX_ANCESTOR_DEPTH)
+                    {
+                        final IToken<?> parentToken = cursor.getParent();
+                        if (topToken.equals(parentToken))
+                        {
+                            break;
+                        }
+                        blockedPath.add(parentToken);
+                        cursor = manager.getRequestForToken(parentToken);
+                    }
+                }
+                if (hasOpenSideBranch(manager, topToken, blockedPath))
+                {
+                    continue; // 仍有可等待的原生材料/制作分支，优先让其完成。
+                }
+                final CaravanRequestPlan plan = buildPlanFor(topToken, topToken, topDeliverable, true);
+                if (plan == null)
+                {
+                    continue;
+                }
+                plans.put(topToken, plan);
+                try
+                {
+                    // 原生取消子请求：RequestHandler.onChildRequestCancelled 会清空顶层请求的全部
+                    // 子链并调用 reassignRequest(topToken)。此时只有本 resolver 是候选，
+                    // 因此同一次原生重分配就会把顶层请求交给商队。
+                    final IToken<?> firstChild = topRequest.getChildren().iterator().next();
+                    manager.updateRequestState(firstChild, RequestState.CANCELLED);
+                }
+                catch (final Exception ex)
+                {
+                    com.example.caravan.CaravanMod.LOGGER.warn(
+                        "Caravan: 无法绕过不可交易的材料链 {}", String.valueOf(topToken), ex);
+                }
+                if (plans.get(topToken) == plan
+                    && (plan.tradeTasks.isEmpty()
+                        || !(manager.getResolverForRequest(topToken) instanceof CaravanTradeRequestResolver)))
+                {
+                    plans.remove(topToken);
+                }
+            }
+        }
+        catch (final Exception ignored)
+        {
+            // 请求系统未就绪/正在变更时，下个殖民地刻再试。
+        }
+    }
+
+    /**
+     * 商队 resolver 的 attemptResolveRequest 在接手主请求时调用：
+     * 为计划的每个交易分配创建真实原生的「商队交易订单」子请求。
+     * 订单自身再创建成本 Stack 子请求；全部成本交付后才会启动商队行程。
+     */
+    public List<IToken<?>> createTradeTasksForPlan(
+        final IRequestManager manager,
+        final IRequest<?> mainRequest,
+        final com.minecolonies.api.colony.requestsystem.requester.IRequester resolver)
+    {
+        final CaravanRequestPlan plan = plans.get(mainRequest.getId());
+        if (plan == null)
+        {
+            return null;
+        }
+        if (!plan.tradeTasks.isEmpty())
+        {
+            final List<IToken<?>> stillOpen = new ArrayList<>();
+            for (final IToken<?> token : plan.tradeTasks)
+            {
+                final IRequest<?> existing = manager.getRequestForToken(token);
+                if (existing != null && !isFinishedState(existing.getState()))
+                {
+                    stillOpen.add(token);
+                }
+            }
+            if (!stillOpen.isEmpty())
+            {
+                return stillOpen;
+            }
+            plan.tradeTasks.clear();
+        }
+        final List<IToken<?>> created = new ArrayList<>();
+        for (int i = 0; i < plan.tradeIndices.size(); i++)
+        {
+            final TradeOfferData offer = getOffer(plan.tradeIndices.get(i));
+            final int copies = i < plan.tradeCopies.size() ? plan.tradeCopies.get(i) : 0;
+            if (offer == null || copies <= 0)
+            {
+                continue;
+            }
+            final CaravanTradeOrderRequestable order = new CaravanTradeOrderRequestable(
+                offer.costs(), offer.result(), copies);
+            final IToken<?> taskToken = manager.createRequest(resolver, order);
+            plan.tradeTasks.add(taskToken);
+            created.add(taskToken);
+        }
+        if (created.isEmpty())
+        {
+            plans.remove(mainRequest.getId());
+            markDirty();
+            return null;
+        }
+        markDirty();
+        return created;
+    }
+
+    /**
+     * 商队 resolver 的 resolveRequest 在交易订单被接手（或成本已满足后）调用：
+     * 订单的 attemptResolveRequest 创建真实原生的成本 Stack 子请求（如 4 绿宝石）。
+     * 原生仓库/工匠/快递员会完成这些成本请求，并自动挂上各自的 Delivery 子请求。
+     */
+    public List<IToken<?>> createTradeCostChildren(
+        final IRequestManager manager,
+        final IRequest<?> tradeRequest,
+        final CaravanTradeOrderRequestable order,
+        final com.minecolonies.api.colony.requestsystem.requester.IRequester resolver)
+    {
+        final List<IToken<?>> created = new ArrayList<>();
+        try
+        {
+            for (final ItemStack perTrade : order.getCosts())
+            {
+                final int total = perTrade.getCount() * order.getTrades();
+                if (total <= 0)
+                {
+                    continue;
+                }
+                final IToken<?> token = manager.createRequest(
+                    resolver,
+                    new com.minecolonies.api.colony.requestsystem.requestable.Stack(
+                        perTrade.copyWithCount(1), total, total));
+                created.add(token);
+            }
+        }
+        catch (final Exception ex)
+        {
+            com.example.caravan.CaravanMod.LOGGER.warn(
+                "Caravan: 为交易订单创建成本请求失败 {}", String.valueOf(tradeRequest.getId()), ex);
+        }
+        return created;
+    }
+
+    private CaravanRequestPlan findPlanForTask(final IToken<?> taskToken)
+    {
+        for (final CaravanRequestPlan plan : plans.values())
+        {
+            if (plan.tradeTasks.contains(taskToken))
+            {
+                return plan;
+            }
+        }
+        return null;
+    }
+
+    private boolean allTradeTasksReady(final IRequestManager manager, final CaravanRequestPlan plan)
+    {
+        if (plan.tradeTasks.isEmpty())
+        {
+            return false;
+        }
+        for (final IToken<?> taskToken : plan.tradeTasks)
+        {
+            final IRequest<?> task = manager.getRequestForToken(taskToken);
+            if (task == null || !(task.getRequest() instanceof CaravanTradeOrderRequestable))
+            {
+                return false;
+            }
+            // 订单自身没有成本子请求且已被 resolver 异步持有：IN_PROGRESS 且没有 children。
+            if (task.getState() != RequestState.IN_PROGRESS || task.hasChildren())
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 商队 resolver.resolveRequest(交易订单) 被 MineColonies 在订单的成本子请求全部完成后调用。
+     * 此时把计划标记为可执行；AI 将开始真正的商队行程。
+     */
+    public void onCaravanTradeCostsReady(final IRequestManager manager, final IRequest<?> tradeRequest)
+    {
+        final CaravanRequestPlan plan = findPlanForTask(tradeRequest.getId());
+        if (plan == null || plan.delivering)
+        {
+            return;
+        }
+        if (!plan.active && allTradeTasksReady(manager, plan))
+        {
+            plan.active = true;
+            plan.delivering = false;
+            markDirty();
+            broadcastAccepted(manager, plan.requestToken);
+        }
+    }
+
+    /**
+     * 商队 resolver.resolveRequest(主请求) 被 MineColonies 在全部交易订单完成后调用。
+     * 若成品已在商队小屋（delivering），则把主请求置 RESOLVED，进入原生成品 Delivery 链。
+     */
+    public void onCaravanMainReady(final IRequestManager manager, final IRequest<?> mainRequest)
+    {
+        final CaravanRequestPlan plan = plans.get(mainRequest.getId());
+        if (plan == null || mainRequest.getState() != RequestState.IN_PROGRESS)
+        {
+            return;
+        }
+        if (plan.delivering)
+        {
+            manager.updateRequestState(mainRequest.getId(), RequestState.RESOLVED);
+        }
+    }
+
+    /**
+     * 交易订单被重分配/取消时调用：若计划尚未进入成品交付，重新视为未就绪，
+     * 等待订单重新创建成本链或由取消主链清理。
+     */
+    public void onCaravanTradeTaskUnassigned(final IRequestManager manager, final IRequest<?> tradeRequest)
+    {
+        final CaravanRequestPlan plan = findPlanForTask(tradeRequest.getId());
+        if (plan != null && !plan.delivering && plan.active)
+        {
+            plan.active = false;
+            markDirty();
+        }
+    }
+
+    /**
+     * 请求不再由商队 resolver 持有（被重分配/取消/完成）时删除计划。
+     * 计划对应请求的 followup 完成回调不应调用本方法（Delivery 的 requester 是 resolver，
+     * 其 token 不在 plans 中）。
+     */
+    public void removeCaravanPlan(final IToken<?> token)
+    {
+        if (plans.remove(token) != null)
+        {
+            markDirty();
+        }
+    }
+
+    /**
+     * 商队 resolver 的 native getFollowupRequestForCompletion：创建从商队小屋到请求原 requester
+     * 的标准 Delivery 请求。由 RequestHandler.onRequestResolved 自动把它们挂成该请求的子请求，
+     * 之后 Delivery 完成 → 父请求无 children → 原生自动 COMPLETED。
+     */
+    public List<IRequest<?>> createDeliveryFollowups(
+        final IRequestManager manager,
+        final IRequest<?> request,
+        final com.minecolonies.api.colony.requestsystem.requester.IRequester resolver)
+    {
+        final CaravanRequestPlan plan = plans.get(request.getId());
+        if (plan == null || !(request.getRequest() instanceof IDeliverable))
+        {
+            return null;
+        }
+        try
+        {
+            final ItemStack item = plan.item.getItemStack().copyWithCount(1);
+            final int maxStack = Math.max(1, item.getMaxStackSize());
+            final List<IRequest<?>> deliveries = new ArrayList<>();
+            int remaining = plan.count;
+            while (remaining > 0)
+            {
+                final int count = Math.min(remaining, maxStack);
+                final Delivery delivery = new Delivery(
+                    resolver.getLocation(),
+                    request.getRequester().getLocation(),
+                    item.copyWithCount(count),
+                    AbstractDeliverymanRequestable.getDefaultDeliveryPriority(true));
+                final IToken<?> deliveryToken = manager.createRequest(resolver, delivery);
+                final IRequest<?> deliveryRequest = manager.getRequestForToken(deliveryToken);
+                if (deliveryRequest != null)
+                {
+                    deliveries.add(deliveryRequest);
+                }
+                remaining -= count;
+            }
+            plan.delivering = true;
+            markDirty();
+            return deliveries.isEmpty() ? null : deliveries;
+        }
+        catch (final Exception ex)
+        {
+            com.example.caravan.CaravanMod.LOGGER.warn(
+                "Caravan: 为请求创建原生 Delivery 失败 {}", String.valueOf(request.getId()), ex);
+            return null;
+        }
+    }
+
+    /**
+     * 检查商队计划：清理已结束/被重分配的请求；对已到货的计划调用管理器置 RESOLVED，
+     * 由 resolver 的原生 followup 机制挂载 Delivery 并推进 COMPLETED。
+     * 不再手动拆父链、改状态或取消任何非商队请求。
+     */
+    private void checkCaravanPlans(final IRequestManager manager)
+    {
+        for (final Map.Entry<IToken<?>, CaravanRequestPlan> entry : new ArrayList<>(plans.entrySet()))
+        {
+            final IToken<?> token = entry.getKey();
+            final CaravanRequestPlan plan = entry.getValue();
+            final IRequest<?> request = manager.getRequestForToken(token);
+            if (request == null)
+            {
+                plans.remove(token);
+                continue;
+            }
+            final RequestState state = request.getState();
+            if (state == RequestState.COMPLETED)
+            {
+                if (plan.active)
+                {
+                    broadcastCompleted(manager, token);
+                }
+                plans.remove(token);
+                markDirty();
+                continue;
+            }
+            if (state == RequestState.CANCELLED || state == RequestState.FAILED
+                || state == RequestState.OVERRULED || state == RequestState.RECEIVED)
+            {
+                plans.remove(token);
+                markDirty();
+                continue;
+            }
+            if (!plan.active)
+            {
+                continue;
+            }
+            if (state == RequestState.RESOLVED || state == RequestState.FOLLOWUP_IN_PROGRESS)
+            {
+                plan.delivering = true;
+                continue;
+            }
+            if (state != RequestState.IN_PROGRESS)
+            {
+                plans.remove(token);
+                markDirty();
+                continue;
+            }
+            try
+            {
+                if (!(manager.getResolverForRequest(token) instanceof CaravanTradeRequestResolver))
+                {
+                    plans.remove(token);
+                    markDirty();
+                }
+            }
+            catch (final Exception ignored)
+            {
+                plans.remove(token);
                 markDirty();
             }
+        }
+
+        // 保留已进入 Delivery 阶段的计划成果，防止同一批小屋库存被第二个计划重复认领。
+        final Map<ItemStorage, Integer> reserved = new HashMap<>();
+        for (final CaravanRequestPlan plan : plans.values())
+        {
+            if (plan.active && plan.delivering)
+            {
+                reserved.merge(plan.item, plan.count, Integer::sum);
+            }
+        }
+        for (final CaravanRequestPlan plan : new ArrayList<>(plans.values()))
+        {
+            if (plan.delivering)
+            {
+                continue;
+            }
+            final IRequest<?> request = manager.getRequestForToken(plan.requestToken);
+            if (request == null || request.getState() != RequestState.IN_PROGRESS)
+            {
+                continue;
+            }
+            if (!plan.active)
+            {
+                // 重载后或者交易订单刚完成成本链时，可能没有新的 resolver 回调；这里补一次就绪判定。
+                if (!plan.tradeTasks.isEmpty() && allTradeTasksReady(manager, plan))
+                {
+                    plan.active = true;
+                    markDirty();
+                    broadcastAccepted(manager, plan.requestToken);
+                }
+                else
+                {
+                    continue;
+                }
+            }
+            final int have = countInHut(plan.item.getItemStack());
+            final int alreadyReserved = reserved.getOrDefault(plan.item, 0);
+            if (have - alreadyReserved < plan.count)
+            {
+                continue;
+            }
+            reserved.merge(plan.item, plan.count, Integer::sum);
+            plan.delivering = true;
+            try
+            {
+                boolean resolvedTask = false;
+                for (final IToken<?> taskToken : plan.tradeTasks)
+                {
+                    final IRequest<?> task = manager.getRequestForToken(taskToken);
+                    if (task != null && task.getState() == RequestState.IN_PROGRESS)
+                    {
+                        manager.updateRequestState(taskToken, RequestState.RESOLVED);
+                        resolvedTask = true;
+                    }
+                }
+                if (!resolvedTask)
+                {
+                    // 兼容没有交易订单的历史计划：直接把主请求交给原生 followup。
+                    final IRequest<?> main = manager.getRequestForToken(plan.requestToken);
+                    if (main != null && main.getState() == RequestState.IN_PROGRESS && !main.hasChildren())
+                    {
+                        manager.updateRequestState(plan.requestToken, RequestState.RESOLVED);
+                    }
+                }
+                markDirty();
+            }
+            catch (final Exception ex)
+            {
+                plan.delivering = false;
+                com.example.caravan.CaravanMod.LOGGER.warn(
+                    "Caravan: 请求 {} 已备货但无法进入原生交付阶段", String.valueOf(plan.requestToken), ex);
+            }
+        }
+    }
+
+    /**
+     * 旧版本留下的自有 M（CaravanTradeRequestable）不再属于新流程。
+     * 用原生取消让它们连同子请求一起清理，父请求会由 RequestHandler.onChildRequestCancelled
+     * 正常重置/重分配，从而解除旧存档里被旧 M 卡住的研究/工匠请求。
+     * 新流程不会再创建这种请求，因此正常情况下此扫描很快结束。
+     */
+    private void cancelLegacyCaravanRequests(final IRequestManager manager)
+    {
+        if (!(manager instanceof IStandardRequestManager standard))
+        {
+            return;
+        }
+        int cancelled = 0;
+        for (final IRequest<?> snapshot : new ArrayList<>(standard.getRequestIdentitiesDataStore().getIdentities().values()))
+        {
+            final IRequest<?> current = manager.getRequestForToken(snapshot.getId());
+            if (current == null || !(current.getRequest() instanceof CaravanTradeRequestable))
+            {
+                continue;
+            }
+            final RequestState state = current.getState();
+            if (state == RequestState.COMPLETED || state == RequestState.CANCELLED || state == RequestState.FAILED
+                || state == RequestState.OVERRULED || state == RequestState.RECEIVED)
+            {
+                continue;
+            }
+            try
+            {
+                // 原生取消：M 有父请求时触发父请求清空子链并重分配；无父时递归取消其 S 子链。
+                manager.updateRequestState(current.getId(), RequestState.CANCELLED);
+                cancelled++;
+            }
+            catch (final Exception ex)
+            {
+                com.example.caravan.CaravanMod.LOGGER.warn(
+                    "Caravan: 清理旧版本商队标记请求 {} 失败", String.valueOf(current.getId()), ex);
+            }
+        }
+        if (cancelled > 0)
+        {
+            com.example.caravan.CaravanMod.LOGGER.info("Caravan: 已清理 {} 个旧版本商队标记请求", cancelled);
         }
     }
 
@@ -2348,34 +2030,18 @@ public class CaravanTradeModule extends AbstractBuildingModule
         {
             return;
         }
-        // 存档中已有的商队小屋需要主动补注册一次，否则请求永远无人接单。
+        // 存档中已有商队小屋需主动补注册 resolver，否则新兜底请求无人接手。
         ensureResolverRegistered(colony);
-        scanOpenRequestsForOnDemand(serverLevel);
+        final IRequestManager manager = colony.getRequestManager();
+        if (manager != null)
+        {
+            cancelLegacyCaravanRequests(manager);
+            checkCaravanPlans(manager);
+            scanFallbackResolverRequests(manager);
+            // 新接手的计划若小屋已有足够成品，可立即进入原生 Delivery 阶段。
+            checkCaravanPlans(manager);
+        }
         ensureRepeatTradePlans();
-        // 殖民地无法提供售出品时注销子请求并把主请求下放。
-        checkAdoptedRequestHealth();
-        // 重新分配而再次创建“配方/原料”子请求——这些非商队子请求若残留，
-        // 商队 M 完成时 minecolonies 会遍历主请求 children 并 reassign 主请求
-        // （children 非空 → IllegalArgumentException），导致完成流程中断、
-        // 主请求无法注销。这里每殖民地刻取消并解除全部非商队创建的子请求。
-        cleanForeignChildren(colony.getRequestManager());
-        // 即使 onDemandRequests 在重载后尚未重建，也直接按 CaravanTradeRequestable
-        // 标记请求扫描一次其子请求，确保当前存档已有的残留制作链能被清掉。
-        cleanForeignChildrenOfCaravanMarkers(colony.getRequestManager());
-        // 定期主动检索可能占用工匠的无头制作请求；商队归来时还会立即扫描一次。
-        orphanScanTicks++;
-        if (orphanScanTicks >= ORPHAN_SCAN_INTERVAL)
-        {
-            orphanScanTicks = 0;
-            cleanupOrphanedCraftingRequests(colony.getRequestManager());
-        }
-        scanCraftingTakeOvers(colony.getRequestManager());
-        if (!takeOverCooldowns.isEmpty())
-        {
-            takeOverCooldowns.entrySet().removeIf(entry -> entry.getValue() <= 1);
-            takeOverCooldowns.replaceAll((key, value) -> value - 1);
-        }
-        checkCompletedBroadcasts();
         // 商队成员距离领袖超过 100 格时，将其传送到领袖旁边。
         teleportStrayMembers(serverLevel);
         // 避免在打开 GUI 时一次性扫描所有村民造成卡顿。
@@ -2401,7 +2067,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
                 continue;
             }
             // 实体的经验/等级/交易列表与记录不一致——以实体当前状态重录，
-            // 新解锁的交易与升级后的等级/经验同步到商队小屋 GUI。
+            // 新解锁的交易与升级后的经验/交易同步到商队小屋 GUI。
             if (entry.pendingXp() > 0)
             {
                 applyXpToLoadedVillager(villager, entry.pendingXp());
@@ -2441,231 +2107,6 @@ public class CaravanTradeModule extends AbstractBuildingModule
         catch (final Exception ignored)
         {
             // 请求系统未就绪时下个殖民地刻重试。
-        }
-    }
-
-    /**
-     * {@link IDeliverable} 请求，若商队小屋有激活【按需】交易可产出该物品，
-     * 则记录为待执行需求（与 resolver 接单共用同一记录，交付时统一完成）。
-     */
-    private void scanOpenRequestsForOnDemand(final ServerLevel level)
-    {
-        try
-        {
-            final IColony colony = getBuilding() != null ? getBuilding().getColony() : null;
-            if (colony == null)
-            {
-                return;
-            }
-            final IRequestManager manager = colony.getRequestManager();
-            if (manager == null)
-            {
-                return;
-            }
-            final BlockPos hutPos = getBuilding().getPosition();
-            final Set<IToken<?>> tokens = new HashSet<>();
-            tokens.addAll(manager.getPlayerResolver().getAllAssignedRequests());
-            tokens.addAll(manager.getRetryingRequestResolver().getAllAssignedRequests());
-            // 快照对比识别新下放到玩家/重试解析方的请求（近似“请求下放”事件）。
-            for (final IToken<?> token : tokens)
-            {
-                downleveledSeen.add(token);
-            }
-            // 清理已结束请求的跟踪（请求对象消失或已终止）。
-            downleveledSeen.removeIf(t -> {
-                final IRequest<?> r = manager.getRequestForToken(t);
-                return r == null
-                    || r.getState() == RequestState.COMPLETED
-                    || r.getState() == RequestState.CANCELLED
-                    || r.getState() == RequestState.FAILED
-                    || r.getState() == RequestState.OVERRULED
-                    || r.getState() == RequestState.RESOLVED;
-            });
-            boolean changed = false;
-            for (final IToken<?> token : tokens)
-            {
-                if (onDemandRequests.containsKey(token))
-                {
-                    continue;
-                }
-                if (completedNotified.contains(token))
-                {
-                    continue;
-                }
-                if (takeOverCooldowns.containsKey(token))
-                {
-                    continue; // 接管冷却期内（工匠可能已抢回）→ 暂不重复尝试。
-                }
-                if (releasedRequests.contains(token))
-                {
-                    continue;
-                }
-                final IRequest<?> request = manager.getRequestForToken(token);
-                if (request == null || request.getRequester() == null)
-                {
-                    continue;
-                }
-                final RequestState state = request.getState();
-                // （更早优先级的 resolver 均已尝试且未接单）。刚创建（CREATED/REPORTED）
-                // 的请求仍处于分配流程中，若被主动扫描接管，会抢在工匠（优先级 125）、
-                // 仓库调配（200）等 resolver 之前。
-                // 工匠原料请求（如 书/白桦木板）在快递员配送后下放到玩家/重试解析方时
-                // 状态保持 IN_PROGRESS 未重置，仅检查 ASSIGNED 会导致永远跳过、
-                // 工匠接管失效。
-                if (state != RequestState.ASSIGNED && state != RequestState.IN_PROGRESS)
-                {
-                    continue;
-                }
-                if (!(request.getRequest() instanceof IDeliverable deliverable))
-                {
-                    continue;
-                }
-                // 排除商队小屋自己发出的请求（备货交易品等），避免自己接自己的单。
-                try
-                {
-                    if (request.getRequester().getLocation().getInDimensionLocation().equals(hutPos))
-                    {
-                        continue;
-                    }
-                }
-                catch (final Exception ignored)
-                {
-                    // 位置不可用时继续判断。
-                }
-                if (!hasOnDemandOfferFor(deliverable))
-                {
-                    // 无匹配按需交易且已下放到玩家/重试解析方——向上追溯父链找到
-                    // 主请求（如书架，被工匠接单），取消工匠的配方/原料子请求链并
-                    // 立即由商队记录（工匠即使再次接单，商队交易照常执行）。
-                    final IToken<?> mainToken = findTakeOverMainRequest(manager, request);
-                    if (mainToken != null)
-                    {
-                        takeOverCooldowns.put(mainToken, TAKE_OVER_COOLDOWN_TICKS);
-                        cancelCraftingChain(manager, mainToken);
-                        // 已从主请求 children 分离（下放时解除父子）——单独取消它，
-                        // 否则剪贴板/请求系统中会残留该请求。
-                        cancelChainRequest(manager, request.getId());
-                        final IRequest<?> main = manager.getRequestForToken(mainToken);
-                        if (main != null && main.getRequest() instanceof IDeliverable mainDeliverable)
-                        {
-                            adoptRequest(manager, main, mainDeliverable);
-                        }
-                        changed = true;
-                    }
-                    continue;
-                }
-            // “B×售出物”两个子请求，形成可显示的请求链。
-            adoptRequest(manager, request, deliverable);
-            changed = true;
-            }
-            if (changed)
-            {
-                markDirty();
-            }
-        }
-        catch (final Exception ignored)
-        {
-            // 请求系统未就绪时下个殖民地刻重试。
-        }
-    }
-
-    /**
-     * 若某请求满足以下条件，则商队接管（取消工匠子请求链并立即创建自己的 M/S 链）：
-     * <ul>
-     *   <li>状态为 ASSIGNED（工匠已接单、等待材料，而非制作中）；</li>
-     *   <li>requester 不是商队小屋；</li>
-     *   <li>尚未被商队处理/下放/完成/处于接管冷却；</li>
-     *   <li>物品可由商队【按需】交易产出；</li>
-     *   <li>当前由工匠解析方（Public/PrivateWorkerCraftingRequestResolver）持有。</li>
-     * </ul>
-     */
-    private void scanCraftingTakeOvers(final IRequestManager manager)
-    {
-        try
-        {
-            if (!(manager instanceof IStandardRequestManager standard))
-            {
-                return;
-            }
-            final BlockPos hutPos = getBuilding() != null ? getBuilding().getPosition() : null;
-            final com.google.common.collect.BiMap<IToken<?>, IRequest<?>> identities =
-                standard.getRequestIdentitiesDataStore().getIdentities();
-            int totalRequests = 0;
-            int craftingResolverRequests = 0;
-            for (final IRequest<?> request : new ArrayList<>(identities.values()))
-            {
-                totalRequests++;
-                if (request.getRequester() == null)
-                {
-                    continue;
-                }
-                if (hutPos != null
-                    && request.getRequester().getLocation().getInDimensionLocation().equals(hutPos))
-                {
-                    continue; // 商队小屋自身请求。
-                }
-                final IRequestResolver<?> resolver = manager.getResolverForRequest(request.getId());
-                // 或类名包含 “CraftingRequestResolver”（兼容 MineColonies_Tweaks 等附加 mod）。
-                final String resolverName = resolver != null ? resolver.getClass().getSimpleName() : "null";
-                if (!(resolver instanceof com.minecolonies.core.colony.requestsystem.resolvers.PublicWorkerCraftingRequestResolver)
-                    && !(resolver instanceof com.minecolonies.core.colony.requestsystem.resolvers.PrivateWorkerCraftingRequestResolver)
-                    && !resolverName.contains("CraftingRequestResolver"))
-                {
-                    continue; // 非工匠解析方（仓库/其它）→ 不接管。
-                }
-                craftingResolverRequests++;
-                if (request.getState() != RequestState.ASSIGNED)
-                {
-                    continue;
-                }
-                if (!(request.getRequest() instanceof IDeliverable deliverable))
-                {
-                    continue;
-                }
-                if (onDemandRequests.containsKey(request.getId())
-                    || releasedRequests.contains(request.getId())
-                    || completedNotified.contains(request.getId())
-                    || takeOverCooldowns.containsKey(request.getId()))
-                {
-                    continue;
-                }
-                if (!hasOnDemandOfferFor(deliverable))
-                {
-                    continue;
-                }
-                // 命中：工匠已接单但卡在原料 → 商队接管。
-                takeOverCooldowns.put(request.getId(), TAKE_OVER_COOLDOWN_TICKS);
-                cancelCraftingChain(manager, request.getId());
-                adoptRequest(manager, request, deliverable);
-            }
-        }
-        catch (final Exception ignored)
-        {
-            // 扫描失败时下个殖民地刻重试。
-        }
-    }
-/**
-     * cancelChainRequest 会先解除子请求与主请求的父子关系再取消，
-     * 主请求 children 清空后由 minecolonies 自动重新分配；
-     * 工匠因缺少材料会拒绝，商队 resolver 随后接单完成交易。
-     */
-    private void cancelCraftingChain(final IRequestManager manager, final IToken<?> mainToken)
-    {
-        try
-        {
-            final IRequest<?> main = manager.getRequestForToken(mainToken);
-            if (main == null)
-            {
-                return;
-            }
-            for (final IToken<?> child : new ArrayList<>(main.getChildren()))
-            {
-                cancelChainRequest(manager, child);
-            }
-        }
-        catch (final Exception ignored)
-        {
-            // 取消失败时保持现状（下轮不再尝试）。
         }
     }
 
@@ -2812,455 +2253,6 @@ public class CaravanTradeModule extends AbstractBuildingModule
         }
     }
 
-    /**
-     * “书/白桦木板”）向上追溯父链找到主请求（如“书架”）——
-     * 条件：主请求 requester 非商队小屋、尚未被商队处理/下放/完成/冷却、
-     * 物品可由商队【按需】交易产出，且主请求存在【非商队创建】的子请求
-     * （工匠的配方/原料链——证明工匠已接单但卡在材料）。
-     * 不依赖工匠 resolver 类名（部分环境类名不匹配导致无法识别）。
-     */
-    private IToken<?> findTakeOverMainRequest(
-        final IRequestManager manager,
-        final IRequest<?> leafRequest)
-    {
-        try
-        {
-            final BlockPos hutPos = getBuilding() != null ? getBuilding().getPosition() : null;
-            IRequest<?> current = leafRequest;
-            final StringBuilder trace = new StringBuilder();
-            trace.append('[').append(String.valueOf(leafRequest.getId())).append(']');
-            int depth = 0;
-            while (current.hasParent() && depth < 10)
-            {
-                final IRequest<?> parent = manager.getRequestForToken(current.getParent());
-                if (parent == null)
-                {
-                    trace.append("->?");
-                    break;
-                }
-                current = parent;
-                depth++;
-                trace.append("->[").append(String.valueOf(current.getId())).append(']');
-            }
-            if (current == null || current.getRequester() == null)
-            {
-                return null;
-            }
-            if (!(current.getRequest() instanceof IDeliverable deliverable))
-            {
-                return null;
-            }
-            if (hutPos != null
-                && current.getRequester().getLocation().getInDimensionLocation().equals(hutPos))
-            {
-                return null; // 商队小屋自身请求。
-            }
-            if (onDemandRequests.containsKey(current.getId())
-                || releasedRequests.contains(current.getId())
-                || completedNotified.contains(current.getId())
-                || takeOverCooldowns.containsKey(current.getId()))
-            {
-                return null; // 已处理/下放/完成/接管冷却中。
-            }
-            if (!hasOnDemandOfferFor(deliverable))
-            {
-                return null; // 商队无法产出。
-            }
-            // 主请求必须存在“非商队创建”的子请求（工匠配方/原料链）——证明工匠正在处理。
-            boolean hasCraftingChildren = false;
-            for (final IToken<?> child : current.getChildren())
-            {
-                final IRequest<?> childRequest = manager.getRequestForToken(child);
-                if (childRequest != null && childRequest.getRequester() != null)
-                {
-                    try
-                    {
-                        if (hutPos == null
-                            || !childRequest.getRequester().getLocation()
-                                .getInDimensionLocation().equals(hutPos))
-                        {
-                            hasCraftingChildren = true;
-                            break;
-                        }
-                    }
-                    catch (final Exception ignored)
-                    {
-                        // 位置不可用时视为非商队子请求。
-                        hasCraftingChildren = true;
-                        break;
-                    }
-                }
-            }
-            if (!hasCraftingChildren)
-            {
-                return null;
-            }
-            return current.getId();
-        }
-        catch (final Exception ignored)
-        {
-            return null;
-        }
-    }
-
-    /**
-     * 清理【非商队小屋创建】的子请求（工匠重新接单生成的配方/原料残留）：
-     * <ul>
-     *   <li>主请求 children 中除商队 M 节点和 S 节点外的一律取消；</li>
-     *   <li>M 节点 children 中除 OnDemandEntry.sellableRequests 白名单外的制作链一律取消。</li>
-     * </ul>
-     * 旧实现只检查主请求的直接 children，挂在 M 节点下的制作子请求会被漏掉。
-     * cancelChainRequest 会先解除父子关系再取消，不触发父请求 reassign。
-     */
-    private void cleanForeignChildren(final IRequestManager manager)
-    {
-        try
-        {
-            final BlockPos hutPos = getBuilding() != null ? getBuilding().getPosition() : null;
-            if (hutPos == null || onDemandRequests.isEmpty())
-            {
-                return;
-            }
-            int checkedChildren = 0;
-            int cancelledFromMain = 0;
-            int cancelledFromMarker = 0;
-            int removedStaleTokens = 0;
-            for (final Map.Entry<IToken<?>, OnDemandEntry> tracked : new ArrayList<>(onDemandRequests.entrySet()))
-            {
-                final OnDemandEntry demand = tracked.getValue();
-                final IRequest<?> main = manager.getRequestForToken(tracked.getKey());
-                if (main != null)
-                {
-                    for (final IToken<?> child : new ArrayList<>(main.getChildren()))
-                    {
-                        checkedChildren++;
-                        final IRequest<?> childRequest = manager.getRequestForToken(child);
-                        if (childRequest == null)
-                        {
-                            // 失效 token 会阻塞 MineColonies 的 children 遍历/重组，直接移除。
-                            try
-                            {
-                                main.removeChild(child);
-                                removedStaleTokens++;
-                            }
-                            catch (final Exception ignored)
-                            {
-                            }
-                            continue;
-                        }
-                        final boolean caravanOwned = child.equals(demand.tradeMarker())
-                            || demand.sellableRequests().contains(child);
-                        if (!caravanOwned)
-                        {
-                            try
-                            {
-                                cancelChainRequest(manager, child);
-                                cancelledFromMain++;
-                            }
-                            catch (final Exception ignored)
-                            {
-                            }
-                        }
-                    }
-                }
-                // === 关键修复：M 节点（商队交易标记）下被工匠解析方挂上的制作子请求 ===
-                final IToken<?> markerToken = demand.tradeMarker();
-                if (markerToken != null)
-                {
-                    final IRequest<?> marker = manager.getRequestForToken(markerToken);
-                    if (marker != null)
-                    {
-                        for (final IToken<?> child : new ArrayList<>(marker.getChildren()))
-                        {
-                            checkedChildren++;
-                            final IRequest<?> childRequest = manager.getRequestForToken(child);
-                            if (childRequest == null)
-                            {
-                                try
-                                {
-                                    marker.removeChild(child);
-                                    removedStaleTokens++;
-                                }
-                                catch (final Exception ignored)
-                                {
-                                }
-                                continue;
-                            }
-                            if (!demand.sellableRequests().contains(child))
-                            {
-                                cancelChainRequest(manager, child);
-                                cancelledFromMarker++;
-                            }
-                        }
-                    }
-                }
-            }
-            // 请求被下放到玩家/重试解析方时可能已从主请求 children 分离，上面遍历
-            // children 清理不到；这里对玩家/重试解析方的每个请求追溯父链，若顶端
-            // 主请求已被商队接入（onDemandRequests），则取消该残留请求。
-            final Set<IToken<?>> downTokens = new HashSet<>();
-            downTokens.addAll(manager.getPlayerResolver().getAllAssignedRequests());
-            downTokens.addAll(manager.getRetryingRequestResolver().getAllAssignedRequests());
-            for (final IToken<?> downToken : downTokens)
-            {
-                final IRequest<?> down = manager.getRequestForToken(downToken);
-                if (down == null)
-                {
-                    continue;
-                }
-                final IToken<?> ancestor = findAncestorMain(manager, down);
-                if (ancestor != null && onDemandRequests.containsKey(ancestor))
-                {
-                    cancelChainRequest(manager, downToken);
-                    cancelledFromMain++;
-                }
-            }
-        }
-        catch (final Exception ignored)
-        {
-        }
-    }
-
-    /**
-     * 不依赖 onDemandRequests 重建状态的兜底清理：直接遍历请求系统，找到所有
-     * 由商队小屋发出、请求类型为 CaravanTradeRequestable 的 M 节点，取消其
-     * 制作子请求（商队自己的 S 节点白名单保留）。
-     * 用于解决重载后跟踪表尚未重建、或旧版本遗留的 M 下制作链。
-     */
-    private int cleanForeignChildrenOfCaravanMarkers(final IRequestManager manager)
-    {
-        int cancelledForeign = 0;
-        try
-        {
-            if (!(manager instanceof IStandardRequestManager standard) || getBuilding() == null)
-            {
-                return 0;
-            }
-            final BlockPos hutPos = getBuilding().getPosition();
-            for (final IRequest<?> request : new ArrayList<>(standard.getRequestIdentitiesDataStore().getIdentities().values()))
-            {
-                if (request == null
-                    || !(request.getRequest() instanceof CaravanTradeRequestable)
-                    || request.getRequester() == null)
-                {
-                    continue;
-                }
-                try
-                {
-                    if (!request.getRequester().getLocation().getInDimensionLocation().equals(hutPos))
-                    {
-                        continue;
-                    }
-                }
-                catch (final Exception ignored)
-                {
-                    continue;
-                }
-                OnDemandEntry demand = null;
-                for (final OnDemandEntry entry : onDemandRequests.values())
-                {
-                    if (request.getId().equals(entry.tradeMarker()))
-                    {
-                        demand = entry;
-                        break;
-                    }
-                }
-                final IRequest<?> marker = manager.getRequestForToken(request.getId());
-                if (marker == null)
-                {
-                    continue;
-                }
-                for (final IToken<?> child : new ArrayList<>(marker.getChildren()))
-                {
-                    final IRequest<?> childRequest = manager.getRequestForToken(child);
-                    if (childRequest == null)
-                    {
-                        try
-                        {
-                            marker.removeChild(child);
-                        }
-                        catch (final Exception ignored)
-                        {
-                        }
-                        continue;
-                    }
-                    final boolean caravanOwned = demand != null
-                        ? demand.sellableRequests().contains(child)
-                        : isCaravanOwnedRequest(childRequest, hutPos);
-                    if (!caravanOwned)
-                    {
-                        cancelChainRequest(manager, child);
-                        cancelledForeign++;
-                    }
-                }
-            }
-        }
-        catch (final Exception ignored)
-        {
-        }
-        return cancelledForeign;
-    }
-
-    /**
-     * 商队成功交易归来时调用：立即做一次主请求/M 子请求清理，并主动扫描
-     * 没有有效父链、却仍分配给工匠解析方的“无头”制作请求。
-     */
-    public void cleanupAfterTripReturn()
-    {
-        try
-        {
-            final IRequestManager manager = getBuilding() != null && getBuilding().getColony() != null
-                ? getBuilding().getColony().getRequestManager() : null;
-            if (manager == null)
-            {
-                return;
-            }
-            cleanForeignChildren(manager);
-            cleanForeignChildrenOfCaravanMarkers(manager);
-            cleanupOrphanedCraftingRequests(manager);
-        }
-        catch (final Exception ignored)
-        {
-        }
-    }
-
-    /**
-     * 主动扫描可能占用工匠的无头制作请求：
-     * <ul>
-     *   <li>状态为 ASSIGNED / IN_PROGRESS / FOLLOWUP_IN_PROGRESS；</li>
-     *   <li>分配在工匠解析方（Public/PrivateWorkerCraftingRequestResolver）；</li>
-     *   <li>是工匠请求（请求者/请求类型为 CraftingRequest），不是普通建筑顶层请求；</li>
-     *   <li>没有父请求，或其父 token 已找不到对应请求。</li>
-     * </ul>
-     * 命中后通过 cancelChainRequest 级联取消整条制作链。
-     */
-    public void cleanupOrphanedCraftingRequests(final IRequestManager manager)
-    {
-        try
-        {
-            if (!(manager instanceof IStandardRequestManager standard) || getBuilding() == null)
-            {
-                return;
-            }
-            final BlockPos hutPos = getBuilding().getPosition();
-            final var identities = standard.getRequestIdentitiesDataStore().getIdentities();
-            for (final IRequest<?> request : new ArrayList<>(identities.values()))
-            {
-                if (request == null || request.getRequester() == null)
-                {
-                    continue;
-                }
-                if (isCaravanOwnedRequest(request, hutPos))
-                {
-                    continue;
-                }
-                final RequestState state = request.getState();
-                if (state != RequestState.ASSIGNED
-                    && state != RequestState.IN_PROGRESS
-                    && state != RequestState.FOLLOWUP_IN_PROGRESS)
-                {
-                    continue;
-                }
-                final IToken<?> parentToken = request.hasParent() ? request.getParent() : null;
-                final IRequest<?> parentRequest = parentToken != null ? manager.getRequestForToken(parentToken) : null;
-                if (parentRequest != null)
-                {
-                    continue; // 仍有有效的父请求：不是无头请求（正常制作链或挂在 M 下的链由 cleanForeignChildren 处理）
-                }
-                if (!isCraftingRequestLike(request))
-                {
-                    continue;
-                }
-                if (!isCraftingResolver(manager, request.getId()))
-                {
-                    continue;
-                }
-                cancelChainRequest(manager, request.getId());
-            }
-        }
-        catch (final Exception ignored)
-        {
-        }
-    }
-
-    /** 请求是否由商队小屋自己创建（否则按非商队/工匠请求处理）。 */
-    private boolean isCaravanOwnedRequest(final IRequest<?> request, final BlockPos hutPos)
-    {
-        if (request == null || request.getRequester() == null || hutPos == null)
-        {
-            return false;
-        }
-        try
-        {
-            final String requesterName = request.getRequester().getClass().getSimpleName();
-            if (requesterName.contains("CraftingRequest"))
-            {
-                return false;
-            }
-            return request.getRequester().getLocation().getInDimensionLocation().equals(hutPos);
-        }
-        catch (final Exception ignored)
-        {
-            return false;
-        }
-    }
-
-    /** 是否为工匠制作请求（或其子请求）；顶层建筑请求的 requester 不是 CraftingRequest。 */
-    private boolean isCraftingRequestLike(final IRequest<?> request)
-    {
-        try
-        {
-            if (request.getRequester() != null
-                && request.getRequester().getClass().getSimpleName().contains("CraftingRequest"))
-            {
-                return true;
-            }
-            final String requestClass = request.getRequest().getClass().getSimpleName();
-            return requestClass.contains("CraftingRequest") || requestClass.contains("CraftingProduction");
-        }
-        catch (final Exception ignored)
-        {
-            return false;
-        }
-    }
-
-    /** 请求当前是否由工匠解析方持有。 */
-    private boolean isCraftingResolver(final IRequestManager manager, final IToken<?> token)
-    {
-        try
-        {
-            final var resolver = manager.getResolverForRequest(token);
-            if (resolver == null)
-            {
-                return false;
-            }
-            return resolver instanceof com.minecolonies.core.colony.requestsystem.resolvers.PublicWorkerCraftingRequestResolver
-                || resolver instanceof com.minecolonies.core.colony.requestsystem.resolvers.PrivateWorkerCraftingRequestResolver
-                || resolver.getClass().getSimpleName().contains("CraftingRequestResolver");
-        }
-        catch (final Exception ignored)
-        {
-            return false;
-        }
-    }
-
-    private IToken<?> findAncestorMain(final IRequestManager manager, final IRequest<?> leaf)
-    {
-        IRequest<?> current = leaf;
-        int depth = 0;
-        while (current.hasParent() && depth < 10)
-        {
-            final IRequest<?> parent = manager.getRequestForToken(current.getParent());
-            if (parent == null)
-            {
-                break;
-            }
-            current = parent;
-            depth++;
-        }
-        return current != null ? current.getId() : null;
-    }
-
     /** 获取某职业指定等级的原版交易池（兼容 trade_rebalance 数据包）。 */
     public static ItemListing[] tradePoolFor(final Villager villager, final int level)
     {
@@ -3321,24 +2313,43 @@ public class CaravanTradeModule extends AbstractBuildingModule
         }
         tag.put(TAG_OFFER_ORDER, orderList);
 
-        // 避免每次加载世界都重复“接入→下放”并刷屏通报。
-        final ListTag releasedList = new ListTag();
-        for (final IToken<?> token : releasedRequests)
+        // 持久化商队兜底计划：请求 token、顶层 token、物品/需求数量、交易分配。
+        // 重载后 resolver 仍由原生请求系统持有；该列表让模块能继续等待/创建 Delivery。
+        final ListTag planList = new ListTag();
+        try
         {
-            try
+            final IFactoryController controller = getBuilding().getColony()
+                .getRequestManager().getFactoryController();
+            for (final CaravanRequestPlan plan : plans.values())
             {
-                final IFactoryController controller = getBuilding().getColony()
-                    .getRequestManager().getFactoryController();
-                final CompoundTag tokenTag = new CompoundTag();
-                tokenTag.put("t", controller.serialize(token));
-                releasedList.add(tokenTag);
-            }
-            catch (final Exception ignored)
-            {
-                // 请求系统未就绪时跳过（重启后重新评估）。
+                // pending（尚未被 resolver 接手）不持久化；一旦主请求已接手，即使成本还没齐也要保存交易订单 token。
+                if (plan.tradeTasks.isEmpty() && !plan.active)
+                {
+                    continue;
+                }
+                final CompoundTag planTag = new CompoundTag();
+                planTag.put("request", controller.serialize(plan.requestToken));
+                planTag.put("top", controller.serialize(plan.topToken));
+                planTag.put("item", plan.item.getItemStack().save(new CompoundTag()));
+                planTag.putInt("count", plan.count);
+                planTag.putIntArray("tradeIndices", plan.tradeIndices.stream().mapToInt(Integer::intValue).toArray());
+                planTag.putIntArray("tradeCopies", plan.tradeCopies.stream().mapToInt(Integer::intValue).toArray());
+                planTag.putBoolean("bypassed", plan.bypassedCrafting);
+                planTag.putBoolean("delivering", plan.delivering);
+                final ListTag taskList = new ListTag();
+                for (final IToken<?> taskToken : plan.tradeTasks)
+                {
+                    taskList.add(controller.serialize(taskToken));
+                }
+                planTag.put("tradeTasks", taskList);
+                planList.add(planTag);
             }
         }
-        tag.put(TAG_RELEASED, releasedList);
+        catch (final Exception ignored)
+        {
+            // 请求系统未就绪时跳过（重载后重新扫描玩家解析方）。
+        }
+        tag.put(TAG_PLANS, planList);
     }
 
     private static <V> ListTag writeSettingList(final Map<String, V> settings, final java.util.function.ToIntFunction<V> valueOf)
@@ -3386,23 +2397,50 @@ public class CaravanTradeModule extends AbstractBuildingModule
         {
             offerOrder.add(((CompoundTag) element).getInt("i"));
         }
-        releasedRequests.clear();
-        for (final Tag element : tag.getList(TAG_RELEASED, Tag.TAG_COMPOUND))
+        plans.clear();
+        for (final Tag element : tag.getList(TAG_PLANS, Tag.TAG_COMPOUND))
         {
             try
             {
                 final IFactoryController controller = getBuilding().getColony()
                     .getRequestManager().getFactoryController();
-                final IToken<?> token = (IToken<?>) controller.deserialize(
-                    ((CompoundTag) element).getCompound("t"));
-                if (token != null)
+                final CompoundTag planTag = (CompoundTag) element;
+                final IToken<?> requestToken = (IToken<?>) controller.deserialize(
+                    planTag.getCompound("request"));
+                final IToken<?> topToken = (IToken<?>) controller.deserialize(
+                    planTag.getCompound("top"));
+                final ItemStack item = ItemStack.of(planTag.getCompound("item"));
+                final int count = planTag.getInt("count");
+                final int[] indexArray = planTag.getIntArray("tradeIndices");
+                final int[] copyArray = planTag.getIntArray("tradeCopies");
+                if (requestToken == null || item.isEmpty() || count <= 0 || indexArray.length != copyArray.length)
                 {
-                    releasedRequests.add(token);
+                    continue;
                 }
+                final List<Integer> indices = new ArrayList<>();
+                final List<Integer> copies = new ArrayList<>();
+                for (int i = 0; i < indexArray.length; i++)
+                {
+                    indices.add(indexArray[i]);
+                    copies.add(copyArray[i]);
+                }
+                final List<IToken<?>> tasks = new ArrayList<>();
+                for (final Tag taskTag : planTag.getList("tradeTasks", Tag.TAG_COMPOUND))
+                {
+                    final IToken<?> taskToken = (IToken<?>) controller.deserialize((CompoundTag) taskTag);
+                    if (taskToken != null)
+                    {
+                        tasks.add(taskToken);
+                    }
+                }
+                plans.put(requestToken, new CaravanRequestPlan(
+                    requestToken, topToken != null ? topToken : requestToken,
+                    new ItemStorage(item.copyWithCount(1)), count, indices, copies, tasks,
+                    planTag.getBoolean("bypassed"), true, planTag.getBoolean("delivering")));
             }
             catch (final Exception ignored)
             {
-                // 令牌失效/请求系统未就绪时跳过。
+                // 令牌/工厂未就绪或旧存档数据时跳过；下个 tick 的原生扫描会重新评估玩家请求。
             }
         }
     }

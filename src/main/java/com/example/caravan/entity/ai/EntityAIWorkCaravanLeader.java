@@ -3094,14 +3094,8 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         sendTripSummary(sickCount);
         job.getResults().clear();
         final CaravanTradeModule tradeModule = building.getFirstModuleOccurance(CaravanTradeModule.class);
-        // 有对应【按需】交易则重新接入（创建售出物子请求），否则保持下放。
-        if (tradeModule != null)
-        {
-            // 成功交易归来：先主动清理残留/无头制作请求，再重新接入按需请求。
-            tradeModule.cleanupAfterTripReturn();
-            tradeModule.recheckReleasedRequestsAfterReturn();
-        }
-        // 请求——否则快递员会把小屋里的按需成果取走，导致小屋目标物永远凑不齐。
+        // 商队保底计划仍待交付时，原生 Delivery followup 需要从商队小屋取走成果；
+        // 此时不要额外创建把货物收进仓库的 pickup 请求。
         if (tradeModule == null || !tradeModule.hasPendingOnDemandRequests())
         {
             requestHutPickup();

@@ -8,7 +8,8 @@
     "AbstractAISkeletonMixin"
   ],
   "client": [
-    "client.CitizenWindowUtilsMixin"
+    "client.CitizenWindowUtilsMixin",
+    "client.RequestTreeWindowModuleUpdateMixin"
   ],
   "minVersion": "0.8.5"
 }

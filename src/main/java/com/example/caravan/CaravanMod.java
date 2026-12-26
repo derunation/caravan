@@ -3,6 +3,9 @@ package com.example.caravan;
 import com.example.caravan.block.BlockHutCaravanLeader;
 import com.example.caravan.colony.buildings.modules.CaravanTradeModule;
 import com.example.caravan.colony.buildings.modules.CaravanTradeRequestResolverFactory;
+import com.example.caravan.colony.buildings.modules.CaravanTradeOrderRequest;
+import com.example.caravan.colony.buildings.modules.CaravanTradeOrderRequestFactory;
+import com.example.caravan.colony.buildings.modules.CaravanTradeOrderRequestable;
 import com.example.caravan.colony.buildings.modules.CaravanTradeRequestFactory;
 import com.example.caravan.colony.buildings.modules.CaravanTradeRequest;
 import com.example.caravan.colony.buildings.modules.CaravanTradeRequestable;
@@ -196,8 +199,12 @@ public final class CaravanMod
                     .registerNewFactory(new CaravanTradeRequestResolverFactory());
                 StandardFactoryController.getInstance()
                     .registerNewFactory(new CaravanTradeRequestFactory());
+                StandardFactoryController.getInstance()
+                    .registerNewFactory(new CaravanTradeOrderRequestFactory());
                 RequestMappingHandler.registerRequestableTypeMapping(
                     CaravanTradeRequestable.class, CaravanTradeRequest.class);
+                RequestMappingHandler.registerRequestableTypeMapping(
+                    CaravanTradeOrderRequestable.class, CaravanTradeOrderRequest.class);
             }
             catch (final Exception ex)
             {
