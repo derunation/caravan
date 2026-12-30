@@ -122,13 +122,12 @@ public class CaravanLogModuleView extends AbstractBuildingModuleView
             final ItemStack result = buffer.readItem();
             final int costCount = buffer.readVarInt();
             final List<ItemStack> costs = new ArrayList<>(costCount);
+            final List<Integer> supplied = new ArrayList<>(costCount);
+            // 服务端写入顺序是“成本物品、已供数量”逐项交错（见 CaravanLogModule.serializeToView）；
+            // 这里必须按相同顺序读取，否则多成本交易（如附魔书的 绿宝石+书）会错位导致解码失败。
             for (int c = 0; c < costCount; c++)
             {
                 costs.add(buffer.readItem());
-            }
-            final List<Integer> supplied = new ArrayList<>(costCount);
-            for (int c = 0; c < costCount; c++)
-            {
                 supplied.add(buffer.readVarInt());
             }
             trades.add(new LogTradeEntry(
