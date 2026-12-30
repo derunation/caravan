@@ -77,17 +77,20 @@ public class JobCaravanLeader extends AbstractJob<EntityAIWorkCaravanLeader, Job
             final CompoundTag tag = new CompoundTag();
             tag.putUUID(TAG_VILLAGER, villagerId);
             tag.putInt(TAG_INDEX, offerIndex);
-            tag.put(TAG_TRADE, TradeRecord.CODEC.encodeStart(NbtOps.INSTANCE, trade).getOrThrow());
+            // ItemStack 的组件（附魔书等）编码需要物品/附魔注册表上下文，不能直接用 NbtOps.INSTANCE。
+            final var ops = provider.createSerializationContext(NbtOps.INSTANCE);
+            tag.put(TAG_TRADE, TradeRecord.CODEC.encodeStart(ops, trade).getOrThrow());
             tag.putInt(TAG_STATUS, status.ordinal());
             return tag;
         }
 
         public static TripTrade load(final HolderLookup.Provider provider, final CompoundTag tag)
         {
+            final var ops = provider.createSerializationContext(NbtOps.INSTANCE);
             return new TripTrade(
                 tag.getUUID(TAG_VILLAGER),
                 tag.getInt(TAG_INDEX),
-                TradeRecord.CODEC.parse(NbtOps.INSTANCE, tag.get(TAG_TRADE)).result().orElse(null),
+                TradeRecord.CODEC.parse(ops, tag.get(TAG_TRADE)).result().orElse(null),
                 statusFromOrdinal(tag.getInt(TAG_STATUS)));
         }
 
