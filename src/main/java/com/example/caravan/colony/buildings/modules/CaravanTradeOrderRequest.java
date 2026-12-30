@@ -17,8 +17,8 @@ import java.util.List;
  * <ul>
  *   <li>左侧图标：原版 {@code empty_slot_emerald} 空槽纹理（作为“商队交易”类别图标）；</li>
  *   <li>文本：{@code 商队交易}；</li>
- *   <li>右侧任务图标：每次交易的产出物品及单次数量角标；成本图标由客户端装饰器补齐为
- *       {@code [成本图标]→[产出图标]}。</li>
+ *   <li>右侧任务图标：由客户端装饰器统一绘制，按顺序显示该笔交易的全部成本物品
+ *       （如 {@code [绿宝石][书]}）、箭头和产出物品及单次数量角标。</li>
  * </ul>
  * 图标/角标由 MineColonies 的 RequestTreeWindowModule 基于 {@link IStackBasedTask} 自动绘制。
  */
