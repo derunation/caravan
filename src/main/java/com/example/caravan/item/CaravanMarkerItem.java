@@ -54,7 +54,7 @@ public class CaravanMarkerItem extends Item
             context.getItemInHand().set(CaravanMod.BOUND_HUT.get(), hutPos);
             context.getPlayer().displayClientMessage(Component.translatable(
                 "item.caravan.caravan_marker.bound",
-                hutPos.getX(), hutPos.getY(), hutPos.getZ()), true);
+                hutPos.getX(), hutPos.getY(), hutPos.getZ()).withStyle(net.minecraft.ChatFormatting.GRAY), true);
             return InteractionResult.SUCCESS;
         }
         return InteractionResult.PASS;
@@ -81,7 +81,8 @@ public class CaravanMarkerItem extends Item
         final BlockPos hutPos = stack.get(CaravanMod.BOUND_HUT);
         if (hutPos == null)
         {
-            player.displayClientMessage(Component.translatable("item.caravan.caravan_marker.not_bound"), true);
+            player.displayClientMessage(
+                Component.translatable("item.caravan.caravan_marker.not_bound").withStyle(net.minecraft.ChatFormatting.GRAY), true);
             return InteractionResultHolder.fail(player.getItemInHand(hand));
         }
 
@@ -95,7 +96,8 @@ public class CaravanMarkerItem extends Item
             : building.getFirstModuleOccurance(CaravanTradeModule.class);
         if (module == null)
         {
-            player.displayClientMessage(Component.translatable("item.caravan.caravan_marker.not_bound"), true);
+            player.displayClientMessage(
+                Component.translatable("item.caravan.caravan_marker.not_bound").withStyle(net.minecraft.ChatFormatting.GRAY), true);
             return InteractionResultHolder.fail(player.getItemInHand(hand));
         }
 
@@ -111,7 +113,7 @@ public class CaravanMarkerItem extends Item
             }
         }
         player.displayClientMessage(Component.translatable(
-            "item.caravan.caravan_marker.highlighted", glowing, stored), true);
+            "item.caravan.caravan_marker.highlighted", glowing, stored).withStyle(net.minecraft.ChatFormatting.GRAY), true);
         return InteractionResultHolder.success(player.getItemInHand(hand));
     }
 
@@ -136,7 +138,8 @@ public class CaravanMarkerItem extends Item
         final BlockPos hutPos = stack.get(CaravanMod.BOUND_HUT);
         if (hutPos == null)
         {
-            player.displayClientMessage(Component.translatable("item.caravan.caravan_marker.not_bound"), true);
+            player.displayClientMessage(
+                Component.translatable("item.caravan.caravan_marker.not_bound").withStyle(net.minecraft.ChatFormatting.GRAY), true);
             return InteractionResult.FAIL;
         }
 
@@ -144,14 +147,16 @@ public class CaravanMarkerItem extends Item
         final IColony colony = IColonyManager.getInstance().getColonyByPosFromWorld(level, hutPos);
         if (colony == null)
         {
-            player.displayClientMessage(Component.translatable("item.caravan.caravan_marker.not_bound"), true);
+            player.displayClientMessage(
+                Component.translatable("item.caravan.caravan_marker.not_bound").withStyle(net.minecraft.ChatFormatting.GRAY), true);
             return InteractionResult.FAIL;
         }
 
         final BuildingCaravanLeader building = colony.getServerBuildingManager().getBuilding(hutPos, BuildingCaravanLeader.class);
         if (building == null)
         {
-            player.displayClientMessage(Component.translatable("item.caravan.caravan_marker.not_bound"), true);
+            player.displayClientMessage(
+                Component.translatable("item.caravan.caravan_marker.not_bound").withStyle(net.minecraft.ChatFormatting.GRAY), true);
             return InteractionResult.FAIL;
         }
 
@@ -165,7 +170,7 @@ public class CaravanMarkerItem extends Item
         module.addVillagerTrades(villager, level);
         final int added = module.getTotalOfferCount() - before;
         player.displayClientMessage(Component.translatable(
-            "item.caravan.caravan_marker.trades_written", added), true);
+            "item.caravan.caravan_marker.trades_written", added).withStyle(net.minecraft.ChatFormatting.GRAY), true);
         return InteractionResult.SUCCESS;
     }
 

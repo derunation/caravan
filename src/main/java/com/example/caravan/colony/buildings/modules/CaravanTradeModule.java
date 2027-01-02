@@ -1146,10 +1146,10 @@ public class CaravanTradeModule extends AbstractBuildingModule
             final Level world = getBuilding().getColony().getWorld();
             if (world instanceof ServerLevel serverLevel)
             {
-            for (final ServerPlayer player : serverLevel.players())
-            {
+                for (final ServerPlayer player : serverLevel.players())
+                {
                     player.displayClientMessage(component.copy().withStyle(ChatFormatting.GRAY), false);
-            }
+                }
             }
         }
         catch (final Exception ignored)

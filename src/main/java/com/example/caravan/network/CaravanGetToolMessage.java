@@ -49,12 +49,14 @@ public class CaravanGetToolMessage extends AbstractBuildingServerMessage<Buildin
         {
             player.displayClientMessage(
                 net.minecraft.network.chat.Component.translatable("item.caravan.caravan_marker.bound",
-                    building.getPosition().getX(), building.getPosition().getY(), building.getPosition().getZ()), true);
+                    building.getPosition().getX(), building.getPosition().getY(), building.getPosition().getZ())
+                    .withStyle(net.minecraft.ChatFormatting.GRAY), true);
         }
         else
         {
             player.displayClientMessage(
-                net.minecraft.network.chat.Component.translatable("item.caravan.caravan_marker.inventory_full"), true);
+                net.minecraft.network.chat.Component.translatable("item.caravan.caravan_marker.inventory_full")
+                    .withStyle(net.minecraft.ChatFormatting.GRAY), true);
         }
     }
 }
