@@ -35,6 +35,9 @@ import java.util.List;
  *
  * <p>Diorama 通过 {@code @DioramaEntrypoint} 注解扫描各 mod，发现后实例化并回调
  * {@link #onReady(DioramaApi)}。未安装 Diorama 时本类不会被加载。</p>
+ *
+ * <p>Diorama 0.17.0 起，{@code AddonLayers.sync()} 会在首次绘制地图/切换世界时清空
+ * 所有 addon 图层的内容，因此这里每次刷新都重新写入内容，不能依赖“签名未变”跳过。</p>
  */
 @DioramaEntrypoint
 public final class CaravanDioramaPlugin implements DioramaAddon
@@ -59,7 +62,6 @@ public final class CaravanDioramaPlugin implements DioramaAddon
 
     private static DioramaApi api;
     private static MapLayer layer;
-    private static int lastSignature = Integer.MIN_VALUE;
 
     /**
      * Diorama 通过反射实例化入口点，必须是 public 无参构造器。
@@ -71,6 +73,7 @@ public final class CaravanDioramaPlugin implements DioramaAddon
     @Override
     public void onReady(final DioramaApi dioramaApi)
     {
+        closeLayer();
         api = dioramaApi;
         NeoForge.EVENT_BUS.register(CaravanDioramaPlugin.class);
         CaravanMod.LOGGER.info("Diorama caravan overlay registered");
@@ -146,12 +149,6 @@ public final class CaravanDioramaPlugin implements DioramaAddon
             final String label = truncate(mapLabel(log));
             final int color = mapColor(log);
             final ResourceId icon = iconFor(log);
-            final int signature = label.hashCode() * 31 + pos.hashCode() * 31 + color + icon.hashCode();
-            if (signature == lastSignature && layer != null && layer.isOpen())
-            {
-                return; // 无变化，避免每 tick 重建图层内容。
-            }
-            lastSignature = signature;
 
             final ResourceLocation dimension = mc.level.dimension().location();
             final Marker marker = Marker.builder(
@@ -194,8 +191,6 @@ public final class CaravanDioramaPlugin implements DioramaAddon
     /** 清空图层内容（保留图层句柄，避免频繁开关）。 */
     private static void clearLayer()
     {
-        lastSignature = Integer.MIN_VALUE;
-
         if (layer != null && layer.isOpen())
         {
             try
@@ -211,8 +206,6 @@ public final class CaravanDioramaPlugin implements DioramaAddon
 
     private static void closeLayer()
     {
-        lastSignature = Integer.MIN_VALUE;
-
         if (layer != null)
         {
             try

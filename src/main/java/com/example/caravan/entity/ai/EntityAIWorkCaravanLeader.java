@@ -172,6 +172,20 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     private int tentConsumedTotal;
     private long lastTentDeductDay = -1;
     private long lastRoughWakeDay = -1;
+    // ---- 1.0.9-probe: 去程/回程导航诊断（仅 1.21.1 测试版） ----
+    private static final int PROBE_HEARTBEAT_TICKS = 100;
+    private BlockPos probeDepartNavTarget;
+    private BlockPos probeDepartTradeTarget;
+    private String probeDepartBranch = "";
+    private int probeDepartTicks;
+    private int probeDepartHeartbeat;
+    private int probeDepartBestDistSq;
+    private int probeDepartNoProgressTicks;
+    private boolean probeReturnActive;
+    private int probeReturnTicks;
+    private int probeReturnHeartbeat;
+    private int probeReturnBestDistSq;
+    private int probeReturnNoProgressTicks;
 
     public EntityAIWorkCaravanLeader(final JobCaravanLeader job)
     {
@@ -1810,17 +1824,21 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         if (colony.isCoordInColony(world, target))
         {
             // 目标在殖民地内：不消失，走到工作方块旁完成交易。
-            if (!walkToUnSafePos(target))
+            final boolean arrived = walkToUnSafePos(target);
+            probeDepartTick(target, target, "IN_COLONY", arrived);
+            if (!arrived)
             {
                 return CaravanState.DEPART;
             }
-        tradeWait = 0;
-        return CaravanState.TRADE;
+            tradeWait = 0;
+            return CaravanState.TRADE;
         }
 
         // 目标在殖民地外：从当前位置朝目标方向走到边界的可站立点。
         final BlockPos border = borderPointTowards(target);
-        if (!walkToUnSafePos(border))
+        final boolean arrived = walkToUnSafePos(border);
+        probeDepartTick(border, target, "BORDER", arrived);
+        if (!arrived)
         {
             return CaravanState.DEPART;
         }
@@ -2300,6 +2318,14 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         {
             return CaravanState.DEPART;
         }
+        if (tradeWait == 0)
+        {
+            CaravanMod.LOGGER.info(
+                "CaravanProbe: trade.start offer={} target={} pos={} distSq={}",
+                currentTrade.offerIndex(), currentTrade.trade().villagePos().toShortString(),
+                worker.blockPosition().toShortString(),
+                worker.blockPosition().distSqr(currentTrade.trade().villagePos()));
+        }
 
         tradeWait += STATE_TICK;
         if (tradeWait < tradeDelayTicks())
@@ -2307,6 +2333,13 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             return CaravanState.TRADE;
         }
 
+        CaravanMod.LOGGER.info(
+            "CaravanProbe: trade.done offer={} target={} pos={} waitTicks={}",
+            currentTrade.offerIndex(), currentTrade.trade().villagePos().toShortString(),
+            worker.blockPosition().toShortString(), tradeWait);
+        probeDepartBranch = "";
+        probeDepartNavTarget = null;
+        probeDepartTradeTarget = null;
         completeTrade(currentTrade);
         currentTrade = null;
         return CaravanState.DEPART;
@@ -2836,6 +2869,16 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         final BlockPos entrySurface = entry != null ? standableSurfaceAt(entry.getX(), entry.getZ()) : null;
         final BlockPos appear = entrySurface != null ? entrySurface
             : (entry != null ? entry : worker.blockPosition());
+        CaravanMod.LOGGER.info(
+            "CaravanProbe: colonywalk entry={} exit={} appear={} pos={} awayPos={}",
+            entry != null ? entry.toShortString() : "null",
+            job.getAwayColonyExit() != null ? job.getAwayColonyExit().toShortString() : "null",
+            appear.toShortString(), worker.blockPosition().toShortString(),
+            job.getAwayPos() != null ? job.getAwayPos().toShortString() : "null");
+        probeDepartBranch = "";
+        probeDepartNavTarget = null;
+        probeDepartTradeTarget = null;
+        probeReturnActive = false;
         job.reappear(); // 离开 AWAY 模拟：away=false、显示阶段 RETURNING
         worker.teleportTo(appear.getX() + 0.5D, appear.getY(), appear.getZ() + 0.5D);
         worker.getNavigation().stop();
@@ -3065,9 +3108,12 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         if (guardsBlockMovement())
         {
             waitForGuardsIdle();
+            probeReturnTick(false);
             return CaravanState.RETURN;
         }
-        if (!walkToBuilding())
+        final boolean arrived = walkToBuilding();
+        probeReturnTick(arrived);
+        if (!arrived)
         {
             return CaravanState.RETURN;
         }
@@ -3215,6 +3261,189 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             }
         }
         return true;
+    }
+
+    /**
+     * 1.0.9-probe：记录去程所选目标/分支、每 100 刻的位置与寻路状态。
+     * 仅用于定位“去程走入死胡同”问题，不改变任何决策。
+     */
+    private void probeDepartTick(
+        final BlockPos navTarget, final BlockPos tradeTarget, final String branch, final boolean arrived)
+    {
+        try
+        {
+            final BlockPos pos = worker.blockPosition();
+            final int distSq = (int) Math.min(Integer.MAX_VALUE, pos.distSqr(navTarget));
+            final boolean changed = !branch.equals(probeDepartBranch)
+                || probeDepartNavTarget == null || !probeDepartNavTarget.equals(navTarget)
+                || probeDepartTradeTarget == null || !probeDepartTradeTarget.equals(tradeTarget);
+            if (changed)
+            {
+                probeDepartBranch = branch;
+                probeDepartNavTarget = navTarget;
+                probeDepartTradeTarget = tradeTarget;
+                probeDepartTicks = 0;
+                probeDepartHeartbeat = 0;
+                probeDepartBestDistSq = distSq;
+                probeDepartNoProgressTicks = 0;
+                CaravanMod.LOGGER.info(
+                    "CaravanProbe: depart.start branch={} tradeTarget={} navTarget={} targetBlock={} pos={} distSq={} pending={}",
+                    branch, tradeTarget.toShortString(), navTarget.toShortString(),
+                    net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(world.getBlockState(tradeTarget).getBlock()),
+                    pos.toShortString(), distSq,
+                    job.getTrip().stream().filter(o -> o.status() == TripStatus.PENDING).count());
+            }
+            else
+            {
+                probeDepartTicks += STATE_TICK;
+                if (distSq < probeDepartBestDistSq)
+                {
+                    probeDepartBestDistSq = distSq;
+                    probeDepartNoProgressTicks = 0;
+                }
+                else
+                {
+                    probeDepartNoProgressTicks += STATE_TICK;
+                }
+                probeDepartHeartbeat += STATE_TICK;
+            }
+            if (arrived)
+            {
+                CaravanMod.LOGGER.info(
+                    "CaravanProbe: depart.arrived branch={} navTarget={} tradeTarget={} pos={} distSq={} ticks={} nav={}",
+                    branch, navTarget.toShortString(), tradeTarget.toShortString(), pos.toShortString(),
+                    distSq, probeDepartTicks, probeNavState());
+                probeDepartBranch = "";
+                probeDepartNavTarget = null;
+                probeDepartTradeTarget = null;
+                probeReturnActive = false;
+                return;
+            }
+            if (!changed && probeDepartHeartbeat < PROBE_HEARTBEAT_TICKS)
+            {
+                return;
+            }
+            probeDepartHeartbeat = 0;
+            CaravanMod.LOGGER.info(
+                "CaravanProbe: depart.tick branch={} tradeTarget={} navTarget={} pos={} distSq={} bestDistSq={} noProgressTicks={} departTicks={} nav={}",
+                branch, tradeTarget.toShortString(), navTarget.toShortString(), pos.toShortString(), distSq,
+                probeDepartBestDistSq, probeDepartNoProgressTicks, probeDepartTicks, probeNavState());
+        }
+        catch (final Throwable ignored)
+        {
+            // 探针不能影响 AI。
+        }
+    }
+
+    /**
+     * 1.0.9-probe：记录回程（walkToBuilding）的位置/距离/寻路状态，作为去程卡住的对照。
+     */
+    private void probeReturnTick(final boolean arrived)
+    {
+        try
+        {
+            final BlockPos pos = worker.blockPosition();
+            final BlockPos hut = building.getPosition();
+            final int distSq = (int) Math.min(Integer.MAX_VALUE, pos.distSqr(hut));
+            if (!probeReturnActive)
+            {
+                probeReturnActive = true;
+                probeReturnTicks = 0;
+                probeReturnHeartbeat = 0;
+                probeReturnBestDistSq = distSq;
+                probeReturnNoProgressTicks = 0;
+                probeDepartBranch = "";
+                probeDepartNavTarget = null;
+                probeDepartTradeTarget = null;
+                CaravanMod.LOGGER.info(
+                    "CaravanProbe: return.start pos={} hut={} distSq={} pending={} nav={}",
+                    pos.toShortString(), hut.toShortString(), distSq,
+                    job.getTrip().stream().filter(o -> o.status() == TripStatus.PENDING).count(), probeNavState());
+            }
+            else
+            {
+                probeReturnTicks += STATE_TICK;
+                if (distSq < probeReturnBestDistSq)
+                {
+                    probeReturnBestDistSq = distSq;
+                    probeReturnNoProgressTicks = 0;
+                }
+                else
+                {
+                    probeReturnNoProgressTicks += STATE_TICK;
+                }
+                probeReturnHeartbeat += STATE_TICK;
+            }
+            if (arrived)
+            {
+                CaravanMod.LOGGER.info(
+                    "CaravanProbe: return.arrived pos={} hut={} distSq={} ticks={}",
+                    pos.toShortString(), hut.toShortString(), distSq, probeReturnTicks);
+                probeReturnActive = false;
+                return;
+            }
+            if (probeReturnHeartbeat >= PROBE_HEARTBEAT_TICKS)
+            {
+                probeReturnHeartbeat = 0;
+                CaravanMod.LOGGER.info(
+                    "CaravanProbe: return.tick pos={} hut={} distSq={} bestDistSq={} noProgressTicks={} returnTicks={} nav={}",
+                    pos.toShortString(), hut.toShortString(), distSq, probeReturnBestDistSq,
+                    probeReturnNoProgressTicks, probeReturnTicks, probeNavState());
+            }
+        }
+        catch (final Throwable ignored)
+        {
+            // 探针不能影响 AI。
+        }
+    }
+
+    /** 1.0.9-probe：MineColonies 寻路状态摘要（是否有路、是否到达目标、当前路径长度与目标点）。 */
+    private String probeNavState()
+    {
+        try
+        {
+            final var navigation = worker.getNavigation();
+            if (!(navigation instanceof com.minecolonies.core.entity.pathfinding.navigation.MinecoloniesAdvancedPathNavigate nav))
+            {
+                return "done=" + navigation.isDone() + " type=" + navigation.getClass().getSimpleName();
+            }
+            final var result = nav.getPathResult();
+            if (result == null)
+            {
+                return "done=" + nav.isDone() + " followTicks=" + nav.getTicksSinceStartPathFollow() + " result=null";
+            }
+            final StringBuilder info = new StringBuilder();
+            info.append("done=").append(nav.isDone())
+                .append(" followTicks=").append(nav.getTicksSinceStartPathFollow())
+                .append(" hasPath=").append(result.hasPath())
+                .append(" reachesDest=").append(result.isPathReachingDestination())
+                .append(" failedDest=").append(result.failedToReachDestination());
+            try
+            {
+                if (result.hasPath())
+                {
+                    info.append(" pathLen=").append(result.getPathLength());
+                }
+            }
+            catch (final Throwable ignored)
+            {
+            }
+            try
+            {
+                if (result.getJob() instanceof com.minecolonies.core.entity.pathfinding.pathjobs.PathJobMoveToLocation move)
+                {
+                    info.append(" pathDest=").append(move.getDestination().toShortString());
+                }
+            }
+            catch (final Throwable ignored)
+            {
+            }
+            return info.toString();
+        }
+        catch (final Throwable ex)
+        {
+            return "navError=" + ex.getClass().getSimpleName();
+        }
     }
 
     /**
