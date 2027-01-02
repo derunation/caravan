@@ -108,7 +108,6 @@ public final class CaravanDioramaPlugin implements DioramaAddon
         try
         {
             final List<CaravanLogModuleView> logs = findCaravanLogModules(mc);
-            probeDiorama(logs, "lookup");
             if (logs.isEmpty())
             {
                 clearLayer();
@@ -189,7 +188,6 @@ public final class CaravanDioramaPlugin implements DioramaAddon
             if (target != null && target.isOpen())
             {
                 target.replace(content.build());
-                probeDiorama(logs, "replace");
             }
         }
         catch (final Throwable ex)
@@ -211,9 +209,6 @@ public final class CaravanDioramaPlugin implements DioramaAddon
             return null;
         }
         layer = api.openLayer(LAYER_NAME);
-        CaravanMod.LOGGER.info(
-            "CaravanProbe: diorama openLayer name={} open={}",
-            LAYER_NAME, layer != null && layer.isOpen());
         return layer;
     }
 
@@ -246,41 +241,6 @@ public final class CaravanDioramaPlugin implements DioramaAddon
                 // 已关闭或 API 失效。
             }
             layer = null;
-        }
-    }
-
-    /**
-     * 1.0.9-probe：每 100 刻记录一次全部商队日志视图与图层状态。
-     */
-    private static void probeDiorama(final List<CaravanLogModuleView> logs, final String phase)
-    {
-        try
-        {
-            final Minecraft mc = Minecraft.getInstance();
-            if (mc.level == null || mc.level.getGameTime() % 100L != 0L)
-            {
-                return;
-            }
-            final StringBuilder views = new StringBuilder();
-            for (final CaravanLogModuleView log : logs)
-            {
-                if (views.length() > 0)
-                {
-                    views.append(';');
-                }
-                views.append(log.getBuildingView().getID().toShortString())
-                    .append("|leader=").append(log.hasLeader())
-                    .append("|away=").append(log.isAway())
-                    .append("|status=").append(log.getStatus())
-                    .append("|pos=").append(log.getLeaderPos() != null ? log.getLeaderPos().toShortString() : "-");
-            }
-            CaravanMod.LOGGER.info(
-                "CaravanProbe: diorama phase={} logs={} views=[{}] layerOpen={} world={}",
-                phase, logs.size(), views, layer != null && layer.isOpen(), api != null && api.world().isPresent());
-        }
-        catch (final Throwable ignored)
-        {
-            // 探针不能影响地图联动。
         }
     }
 

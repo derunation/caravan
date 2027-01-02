@@ -2,6 +2,7 @@ package com.example.caravan.colony.buildings.modules;
 
 import com.example.caravan.colony.jobs.JobCaravanLeader;
 import com.example.caravan.colony.jobs.JobCaravanMember;
+import com.example.caravan.colony.buildings.BuildingCaravanLeader;
 import com.example.caravan.config.CaravanConfig;
 import com.example.caravan.waystone.WaystoneHelper;
 import com.minecolonies.api.colony.IColony;
@@ -1074,7 +1075,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
         return ItemStack.EMPTY;
     }
 
-    /** “【商队】已接到来自[XXX]的[YYY×Z]请求。” */
+    /** “商队已接到来自[XXX]的[YYY×Z]请求。” */
     public void broadcastAccepted(final IRequestManager manager, final IToken<?> originalToken)
     {
         try
@@ -1094,7 +1095,65 @@ public class CaravanTradeModule extends AbstractBuildingModule
         }
     }
 
-    /** “【商队】来自[XXX]的[YYY×Z]请求已完成。” */
+    /**
+     * 商队接管的请求备货完成（所有交易订单成本子请求已满足）时，
+     * 发送出发摘要：“[商队名]的下次交易将购入[请求发起方]求购的[数量]个[物品]。”
+     */
+    public void broadcastPrepared(final IRequestManager manager, final IToken<?> originalToken)
+    {
+        try
+        {
+            final IRequest<?> request = manager.getRequestForToken(originalToken);
+            final CaravanRequestPlan plan = plans.get(originalToken);
+            if (request == null || plan == null)
+            {
+                return;
+            }
+            broadcast(Component.translatable("com.caravan.chat.prepared",
+                caravanDisplayName(), requesterName(manager, request), plan.count,
+                plan.item.getItemStack().getHoverName()));
+        }
+        catch (final Exception ignored)
+        {
+            // 通报失败不影响核心功能。
+        }
+    }
+
+    /** 聊天中的商队名：驻地自定义名称，否则按建立顺序编号“商队1/商队2…”。 */
+    private Component caravanDisplayName()
+    {
+        try
+        {
+            final IBuilding hut = getBuilding();
+            if (hut != null)
+            {
+                final String custom = hut.getCustomName();
+                if (custom != null && !custom.isBlank())
+                {
+                    return Component.literal(custom);
+                }
+                int index = 1;
+                for (final IBuilding other : hut.getColony().getServerBuildingManager().getBuildings().values())
+                {
+                    if (other == hut)
+                    {
+                        return Component.translatable("com.caravan.name.numbered", index);
+                    }
+                    if (other instanceof BuildingCaravanLeader)
+                    {
+                        index++;
+                    }
+                }
+            }
+        }
+        catch (final Throwable ignored)
+        {
+            // 名称获取失败时回退到编号。
+        }
+        return Component.translatable("com.caravan.name.numbered", 1);
+    }
+
+    /** “商队来自[XXX]的[YYY×Z]请求已完成。” */
     public void broadcastCompleted(final IRequestManager manager, final IToken<?> originalToken)
     {
         try
@@ -1725,6 +1784,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
             plan.delivering = false;
             markDirty();
             broadcastAccepted(manager, plan.requestToken);
+            broadcastPrepared(manager, plan.requestToken);
         }
     }
 
@@ -1968,6 +2028,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
                     plan.active = true;
                     markDirty();
                     broadcastAccepted(manager, plan.requestToken);
+                    broadcastPrepared(manager, plan.requestToken);
                 }
                 else
                 {
