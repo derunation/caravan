@@ -34,7 +34,8 @@ public class WindowHutCaravanLeader extends WindowHutWorkerModulePlaceholder<Car
             final var player = Minecraft.getInstance().player;
             if (player != null)
             {
-                player.displayClientMessage(Component.translatable("com.caravan.gui.recall.away"), false);
+                player.displayClientMessage(
+                    Component.translatable("com.caravan.gui.recall.away").withStyle(net.minecraft.ChatFormatting.GRAY), false);
             }
             return;
         }

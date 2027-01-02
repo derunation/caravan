@@ -2,6 +2,7 @@ package com.example.caravan.colony.buildings.modules;
 
 import com.example.caravan.colony.jobs.JobCaravanLeader;
 import com.example.caravan.colony.jobs.JobCaravanMember;
+import com.example.caravan.colony.buildings.BuildingCaravanLeader;
 import com.example.caravan.config.CaravanConfig;
 import com.example.caravan.waystone.WaystoneHelper;
 import com.minecolonies.api.colony.IColony;
@@ -36,6 +37,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.ChatFormatting;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
@@ -1073,7 +1075,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
         return ItemStack.EMPTY;
     }
 
-    /** “【商队】已接到来自[XXX]的[YYY×Z]请求。” */
+    /** “商队已接到来自[XXX]的[YYY×Z]请求。” */
     public void broadcastAccepted(final IRequestManager manager, final IToken<?> originalToken)
     {
         try
@@ -1093,7 +1095,65 @@ public class CaravanTradeModule extends AbstractBuildingModule
         }
     }
 
-    /** “【商队】来自[XXX]的[YYY×Z]请求已完成。” */
+    /**
+     * 商队接管的请求备货完成（所有交易订单成本子请求已满足）时，
+     * 发送出发摘要：“[商队名]的下次交易将购入[请求发起方]求购的[数量]个[物品]。”
+     */
+    public void broadcastPrepared(final IRequestManager manager, final IToken<?> originalToken)
+    {
+        try
+        {
+            final IRequest<?> request = manager.getRequestForToken(originalToken);
+            final CaravanRequestPlan plan = plans.get(originalToken);
+            if (request == null || plan == null)
+            {
+                return;
+            }
+            broadcast(Component.translatable("com.caravan.chat.prepared",
+                caravanDisplayName(), requesterName(manager, request), plan.count,
+                plan.item.getItemStack().getHoverName()));
+        }
+        catch (final Exception ignored)
+        {
+            // 通报失败不影响核心功能。
+        }
+    }
+
+    /** 聊天中的商队名：驻地自定义名称，否则按建立顺序编号“商队1/商队2…”。 */
+    private Component caravanDisplayName()
+    {
+        try
+        {
+            final IBuilding hut = getBuilding();
+            if (hut != null)
+            {
+                final String custom = hut.getCustomName();
+                if (custom != null && !custom.isBlank())
+                {
+                    return Component.literal(custom);
+                }
+                int index = 1;
+                for (final IBuilding other : hut.getColony().getServerBuildingManager().getBuildings().values())
+                {
+                    if (other == hut)
+                    {
+                        return Component.translatable("com.caravan.name.numbered", index);
+                    }
+                    if (other instanceof BuildingCaravanLeader)
+                    {
+                        index++;
+                    }
+                }
+            }
+        }
+        catch (final Throwable ignored)
+        {
+            // 名称获取失败时回退到编号。
+        }
+        return Component.translatable("com.caravan.name.numbered", 1);
+    }
+
+    /** “商队来自[XXX]的[YYY×Z]请求已完成。” */
     public void broadcastCompleted(final IRequestManager manager, final IToken<?> originalToken)
     {
         try
@@ -1147,7 +1207,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
             {
                 for (final ServerPlayer player : serverLevel.players())
                 {
-                    player.displayClientMessage(component, false);
+                    player.displayClientMessage(component.copy().withStyle(ChatFormatting.GRAY), false);
                 }
             }
         }
@@ -1724,6 +1784,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
             plan.delivering = false;
             markDirty();
             broadcastAccepted(manager, plan.requestToken);
+            broadcastPrepared(manager, plan.requestToken);
         }
     }
 
@@ -1767,6 +1828,60 @@ public class CaravanTradeModule extends AbstractBuildingModule
     {
         if (plans.remove(token) != null)
         {
+            markDirty();
+        }
+    }
+
+    /**
+     * 1 游戏日寻路超时：取消与本次未完成交易相关的商队按需计划。
+     * 将对应的原生主请求与交易订单子请求置为 CANCELLED，由 MineColonies 正常清理请求链；
+     * 这样这些交易任务不会在商队回到驻地后立刻被重新执行。
+     */
+    public void cancelTimedOutPlans(final IRequestManager manager, final java.util.Set<Integer> pendingOfferIndices)
+    {
+        if (manager == null || pendingOfferIndices == null || pendingOfferIndices.isEmpty())
+        {
+            return;
+        }
+        for (final Map.Entry<IToken<?>, CaravanRequestPlan> entry : new ArrayList<>(plans.entrySet()))
+        {
+            final IToken<?> token = entry.getKey();
+            final CaravanRequestPlan plan = entry.getValue();
+            boolean affected = false;
+            for (final int offerIndex : plan.tradeIndices)
+            {
+                if (pendingOfferIndices.contains(offerIndex))
+                {
+                    affected = true;
+                    break;
+                }
+            }
+            if (!affected)
+            {
+                continue;
+            }
+            try
+            {
+                final IRequest<?> main = manager.getRequestForToken(token);
+                if (main != null && isRequestOpen(main.getState()))
+                {
+                    manager.updateRequestState(token, RequestState.CANCELLED);
+                }
+                for (final IToken<?> taskToken : plan.tradeTasks)
+                {
+                    final IRequest<?> task = manager.getRequestForToken(taskToken);
+                    if (task != null && isRequestOpen(task.getState()))
+                    {
+                        manager.updateRequestState(taskToken, RequestState.CANCELLED);
+                    }
+                }
+            }
+            catch (final Exception ex)
+            {
+                com.example.caravan.CaravanMod.LOGGER.warn(
+                    "Caravan: 取消迷失交易的商队计划 {} 失败", String.valueOf(token), ex);
+            }
+            plans.remove(token);
             markDirty();
         }
     }
@@ -1913,6 +2028,7 @@ public class CaravanTradeModule extends AbstractBuildingModule
                     plan.active = true;
                     markDirty();
                     broadcastAccepted(manager, plan.requestToken);
+                    broadcastPrepared(manager, plan.requestToken);
                 }
                 else
                 {

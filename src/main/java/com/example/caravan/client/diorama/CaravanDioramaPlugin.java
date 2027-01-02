@@ -25,6 +25,7 @@ import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -33,8 +34,14 @@ import java.util.List;
  * <p>与 {@code CaravanJourneyMapPlugin} 同源：商队离开小屋或正在交易时，在 Diorama
  * 地图上用一个带状态文字的标记显示其位置；数据来自商队小屋【日志】模块的客户端视图。</p>
  *
+ * <p>多商队殖民地：遍历所有殖民地内所有商队小屋的日志视图，为每个有领袖的商队各绘制
+ * 一个标记（同一图层内多个 marker），而不是只取第一个找到的小屋。</p>
+ *
  * <p>Diorama 通过 {@code @DioramaEntrypoint} 注解扫描各 mod，发现后实例化并回调
  * {@link #onReady(DioramaApi)}。未安装 Diorama 时本类不会被加载。</p>
+ *
+ * <p>Diorama 0.17.0 起，{@code AddonLayers.sync()} 会在首次绘制地图/切换世界时清空
+ * 所有 addon 图层的内容，因此这里每次刷新都重新写入内容，不能依赖“签名未变”跳过。</p>
  */
 @DioramaEntrypoint
 public final class CaravanDioramaPlugin implements DioramaAddon
@@ -59,7 +66,6 @@ public final class CaravanDioramaPlugin implements DioramaAddon
 
     private static DioramaApi api;
     private static MapLayer layer;
-    private static int lastSignature = Integer.MIN_VALUE;
 
     /**
      * Diorama 通过反射实例化入口点，必须是 public 无参构造器。
@@ -71,6 +77,7 @@ public final class CaravanDioramaPlugin implements DioramaAddon
     @Override
     public void onReady(final DioramaApi dioramaApi)
     {
+        closeLayer();
         api = dioramaApi;
         MinecraftForge.EVENT_BUS.register(CaravanDioramaPlugin.class);
         CaravanMod.LOGGER.info("Diorama caravan overlay registered");
@@ -104,73 +111,87 @@ public final class CaravanDioramaPlugin implements DioramaAddon
     {
         try
         {
-            final CaravanLogModuleView log = findCaravanLogModule(mc);
-            if (log == null || !log.hasLeader())
+            final List<CaravanLogModuleView> logs = findCaravanLogModules(mc);
+            if (logs.isEmpty())
             {
                 clearLayer();
                 return;
             }
-
-            final boolean away = log.isAway();
-            final boolean trading = log.getStatus() == JobCaravanLeader.CaravanStatus.TRADING;
-            if (!away && !trading)
-            {
-                clearLayer();
-                return;
-            }
-
-            BlockPos pos;
-            if (away && log.isWalkingThroughColony())
-            {
-                pos = leaderEntityPos(mc);
-            }
-            else if (away)
-            {
-                pos = interpolate(log);
-            }
-            else
-            {
-                pos = leaderEntityPos(mc);
-            }
-            if (pos == null && !away)
-            {
-                pos = log.getLeaderPos();
-            }
-            // 回到小屋附近（非出行状态）时不显示。
-            if (!away && pos != null && pos.distSqr(log.getBuildingView().getID()) <= 36)
-            {
-                clearLayer();
-                return;
-            }
-            if (pos == null)
-            {
-                return; // 尚无有效位置。
-            }
-
-            final String label = truncate(mapLabel(log));
-            final int color = mapColor(log);
-            final ResourceId icon = iconFor(log);
-            final int signature = label.hashCode() * 31 + pos.hashCode() * 31 + color + icon.hashCode();
-            if (signature == lastSignature && layer != null && layer.isOpen())
-            {
-                return; // 无变化，避免每 tick 重建图层内容。
-            }
-            lastSignature = signature;
 
             final ResourceLocation dimension = mc.level.dimension().location();
-            final Marker marker = Marker.builder(
-                    DimensionId.of(dimension.getNamespace(), dimension.getPath()),
-                    pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D)
-                .rgb(color)
-                .icon(icon)
-                .label(label)
-                .size(MARKER_SIZE)
-                .build();
+            final DimensionId dimensionId = DimensionId.of(dimension.getNamespace(), dimension.getPath());
+            final LayerContent.Builder content = LayerContent.builder();
+            int markerCount = 0;
+
+            for (final CaravanLogModuleView log : logs)
+            {
+                if (!log.hasLeader())
+                {
+                    continue;
+                }
+                final boolean away = log.isAway();
+                final boolean trading = log.getStatus() == JobCaravanLeader.CaravanStatus.TRADING;
+                if (!away && !trading)
+                {
+                    continue;
+                }
+
+                BlockPos pos;
+                if (away && log.isWalkingThroughColony())
+                {
+                    // 穿越殖民地：优先按领袖市民 ID 定位该商队自己的实体。
+                    pos = leaderEntityPos(mc, log.getLeaderCitizenId());
+                    if (pos == null)
+                    {
+                        pos = log.getLeaderPos();
+                    }
+                }
+                else if (away)
+                {
+                    pos = interpolate(log);
+                }
+                else
+                {
+                    pos = leaderEntityPos(mc, log.getLeaderCitizenId());
+                    if (pos == null)
+                    {
+                        pos = log.getLeaderPos();
+                    }
+                }
+                // 回到小屋附近（非出行状态）时不显示该商队。
+                if (!away && pos != null && pos.distSqr(log.getBuildingView().getID()) <= 36)
+                {
+                    continue;
+                }
+                if (pos == null)
+                {
+                    continue; // 该商队尚无有效位置。
+                }
+
+                final String label = truncate(mapLabel(log));
+                final int color = mapColor(log);
+                final ResourceId icon = iconFor(log);
+                content.add(Marker.builder(
+                        dimensionId,
+                        pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D)
+                    .rgb(color)
+                    .icon(icon)
+                    .label(label)
+                    .size(MARKER_SIZE)
+                    .build());
+                markerCount++;
+            }
+
+            if (markerCount == 0)
+            {
+                clearLayer();
+                return;
+            }
 
             final MapLayer target = ensureLayer();
             if (target != null && target.isOpen())
             {
-                target.replace(LayerContent.builder().add(marker).build());
+                target.replace(content.build());
             }
         }
         catch (final Throwable ex)
@@ -198,8 +219,6 @@ public final class CaravanDioramaPlugin implements DioramaAddon
     /** 清空图层内容（保留图层句柄，避免频繁开关）。 */
     private static void clearLayer()
     {
-        lastSignature = Integer.MIN_VALUE;
-
         if (layer != null && layer.isOpen())
         {
             try
@@ -215,8 +234,6 @@ public final class CaravanDioramaPlugin implements DioramaAddon
 
     private static void closeLayer()
     {
-        lastSignature = Integer.MIN_VALUE;
-
         if (layer != null)
         {
             try
@@ -281,21 +298,17 @@ public final class CaravanDioramaPlugin implements DioramaAddon
         };
     }
 
-    /** 从所有殖民地视图中查找商队小屋的【日志】模块视图。 */
-    private static CaravanLogModuleView findCaravanLogModule(final Minecraft mc)
+    /** 从所有殖民地视图中收集所有商队小屋的【日志】模块视图（每个小屋最多一个）。 */
+    private static List<CaravanLogModuleView> findCaravanLogModules(final Minecraft mc)
     {
+        final List<CaravanLogModuleView> result = new ArrayList<>();
         try
         {
             for (final IColonyView colony : IColonyManager.getInstance().getColonyViews(mc.level))
             {
                 for (final IBuildingView building : colony.getClientBuildingManager().getBuildings().values())
                 {
-                    final List<CaravanLogModuleView> logs =
-                        building.getModuleViews(CaravanLogModuleView.class);
-                    if (!logs.isEmpty())
-                    {
-                        return logs.get(0);
-                    }
+                    result.addAll(building.getModuleViews(CaravanLogModuleView.class));
                 }
             }
         }
@@ -303,10 +316,13 @@ public final class CaravanDioramaPlugin implements DioramaAddon
         {
             // 殖民地视图尚未同步完成时静默跳过。
         }
-        return null;
+        return result;
     }
 
-    private static BlockPos leaderEntityPos(final Minecraft mc)
+    /**
+     * 按领袖市民 ID 查找该商队自己的实体位置；旧数据无 ID 时回退到原逻辑（取任意商队领袖实体）。
+     */
+    private static BlockPos leaderEntityPos(final Minecraft mc, final int leaderCitizenId)
     {
         if (mc.level == null)
         {
@@ -319,7 +335,18 @@ public final class CaravanDioramaPlugin implements DioramaAddon
                 if (entity instanceof AbstractEntityCitizen citizen)
                 {
                     final ICitizenDataView data = citizen.getCitizenDataView();
-                    if (data != null && data.getJobView() != null
+                    if (data == null)
+                    {
+                        continue;
+                    }
+                    if (leaderCitizenId > 0)
+                    {
+                        if (data.getId() == leaderCitizenId)
+                        {
+                            return citizen.blockPosition();
+                        }
+                    }
+                    else if (data.getJobView() != null
                         && data.getJobView().getEntry().getKey()
                             .equals(CaravanMod.JOB_CARAVAN_LEADER.getKey()))
                     {

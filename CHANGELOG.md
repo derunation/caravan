@@ -1,5 +1,25 @@
 # 更新日志 / Changelog
 
+## 1.0.10
+
+- 针对超大型殖民地和复杂寻路条件做了优化，避免商队永久卡死，并修改了一部分文本表述。
+- 商队去程原地停留超过 3 秒会重新寻路；再次停留超过 3 秒会沿线传送到 4–16 格内最近的合法位置并提示卡死，避免商队被建筑或道路长期卡住。
+- 若 1 游戏日（20 分钟）内仍未到达寻路目标，商队会取消当前未完成的交易任务并返回商队驻地，同时发送“迷失了方向”的提示。
+- 商队接管的请求备货完成时，会重新发送出发摘要：“[商队名]的下次交易将购入[请求发起方]求购的[数量]个[物品]。”商队名优先使用驻地自定义名称，否则按编号显示。
+- 回归摘要支持自定义商队名，并隐藏为 0 的消耗、患病与饥饿条目；去除请求接手、完成与回归摘要中的【】括号；全部玩家可见提示统一为灰色。
+- 同一殖民地内的多条商队现在可在地图上同时显示各自位置；修复商队在殖民地内出发时被误判为穿越殖民地的短循环。
+- 移除了所有测试探针日志。
+
+**English / 英文版**
+
+- Optimized handling for very large colonies and complex pathfinding conditions to prevent caravans from getting permanently stuck, and updated some text wording.
+- On the outbound trip, a caravan that stays in place for more than 3 seconds recalculates its path; if it remains stuck for another 3 seconds, it is teleported along the route to the nearest valid position within 4–16 blocks and a stuck notification is shown, preventing the caravan from being blocked by buildings or roads for long periods.
+- If a pathfinding target is still unreachable after one in-game day (20 minutes), the caravan cancels the unfinished trade tasks for the current trip, returns to its caravan post, and shows a "got lost" notification.
+- When supplies for a request taken over by a caravan are ready, a departure summary is now sent: "[Caravan name]'s next trade will purchase [quantity] [item](s) requested by [requester]." The caravan name uses the post's custom name if set, otherwise a numbered name.
+- The return summary now uses the caravan's custom name and hides zero-value consumption, illness, and hunger entries. Brackets were removed from the request-accepted, request-completed, and return summary messages, and all player-facing messages are now grey.
+- Multiple caravans in the same colony can now be shown on the map simultaneously, and the short loop where a caravan departing inside the colony was mistaken for crossing the colony has been fixed.
+- Removed all test probe logging.
+
 ## 1.0.9
 
 - 解决了一个致命问题，可能在处理复数出售品的单条交易时导致游戏无法继续。

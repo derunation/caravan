@@ -38,6 +38,7 @@ import com.minecolonies.core.util.AttributeModifierUtils;
 import com.minecolonies.core.entity.ai.workers.AbstractEntityAIBasic;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
@@ -48,6 +49,7 @@ import net.minecraft.world.entity.npc.VillagerData;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
@@ -103,7 +105,6 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     private static final int TRADE_WAIT_TICKS = 80;
     /** 自定义状态处理器的 tick 间隔（即“每 20 游戏刻减 10 格”的节拍）。 */
     private static final int STATE_TICK = 20;
-
     /**
      * 商队领袖自定义状态。
      */
@@ -174,6 +175,20 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     private int tentConsumedTotal;
     private long lastTentDeductDay = -1;
     private long lastRoughWakeDay = -1;
+    // ---- 去程迷失保底：1 游戏日（20 分钟 = 24000 游戏刻）未到达寻路目标则取消交易并返回驻地 ----
+    /** 1 游戏日 = 20 分钟 = 24000 游戏刻。 */
+    private static final long DEPART_LOST_TIMEOUT_TICKS = 24000L;
+    /** 当前正在前往的寻路目标及其开始计时的游戏刻；目标变化/到达/新行程时重置。 */
+    private BlockPos departTargetWatch;
+    private long departTargetStartedAt = -1L;
+    /** 本次行程因迷失被取消：回程不再发送正常回归摘要。 */
+    private boolean lostTripAbort;
+    // ---- 去程原地停留处理：3 秒重寻路；再次 3 秒沿线传送整个商队 ----
+    private static final int DEPART_STILL_TICKS = 60;
+    private BlockPos departStillPos;
+    private BlockPos departStillTarget;
+    private long departStillSince;
+    private boolean departStillRepathed;
 
     public EntityAIWorkCaravanLeader(final JobCaravanLeader job)
     {
@@ -371,6 +386,8 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         {
             return;
         }
+        resetDepartWatch();
+        lostTripAbort = false;
 
         final List<Integer> tradeIndices = module.getCurrentTradeIndices();
         if (tradeIndices.isEmpty())
@@ -857,7 +874,8 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
                 - countTorchesInCaravan() - countInHut(new ItemStack(Items.TORCH)));
             final int food = Math.max(0, targetFoodStacks() * 64 - countFoodAvailable());
             final net.minecraft.network.chat.Component message = net.minecraft.network.chat.Component.translatable(
-                "com.caravan.chat.supply_shortage", tents, torches, food);
+                    "com.caravan.chat.supply_shortage", tents, torches, food)
+                .withStyle(ChatFormatting.GRAY);
             for (final net.minecraft.world.entity.player.Player player : job.getColony().getMessagePlayerEntities())
             {
                 player.sendSystemMessage(message);
@@ -1582,13 +1600,46 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
                     received += offer.trade().result().getCount();
                 }
             }
-            final Component message = Component.translatable("com.caravan.trip_summary",
-                caravanIndex(), sold, received,
-                torchConsumedTotal, foodConsumedTotal, tentConsumedTotal, sickCount,
-                job.hungryCount());
+            final var message = Component.translatable("com.caravan.trip_summary",
+                caravanDisplayNameComponent(), sold, received);
+            final List<Component> consumables = new ArrayList<>();
+            if (torchConsumedTotal > 0)
+            {
+                consumables.add(Component.translatable("com.caravan.trip_summary.torches", torchConsumedTotal));
+            }
+            if (foodConsumedTotal > 0)
+            {
+                consumables.add(Component.translatable("com.caravan.trip_summary.food", foodConsumedTotal));
+            }
+            if (tentConsumedTotal > 0)
+            {
+                consumables.add(Component.translatable("com.caravan.trip_summary.tents", tentConsumedTotal));
+            }
+            if (!consumables.isEmpty())
+            {
+                message.append(Component.translatable("com.caravan.trip_summary.consumed_prefix"));
+                for (int i = 0; i < consumables.size(); i++)
+                {
+                    if (i > 0)
+                    {
+                        message.append(Component.translatable("com.caravan.trip_summary.separator"));
+                    }
+                    message.append(consumables.get(i));
+                }
+            }
+            if (sickCount > 0)
+            {
+                message.append(Component.translatable("com.caravan.trip_summary.sick", sickCount));
+            }
+            final int hungry = job.hungryCount();
+            if (hungry > 0)
+            {
+                message.append(Component.translatable("com.caravan.trip_summary.hungry", hungry));
+            }
+            final var styledMessage = message.withStyle(ChatFormatting.GRAY);
             for (final var player : world.players())
             {
-                player.sendSystemMessage(message);
+                player.sendSystemMessage(styledMessage);
             }
         }
         catch (final Exception ignored)
@@ -1625,6 +1676,26 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         return 1;
     }
 
+    /**
+     * 聊天中的商队名：小屋被玩家重命名时取小屋名称；否则按建立顺序编号“商队1/商队2…”。
+     */
+    private Component caravanDisplayNameComponent()
+    {
+        try
+        {
+            final String custom = building.getCustomName();
+            if (custom != null && !custom.isBlank())
+            {
+                return Component.literal(custom);
+            }
+        }
+        catch (final Throwable ignored)
+        {
+            // 名称获取失败时回退到编号。
+        }
+        return Component.translatable("com.caravan.name.numbered", caravanIndex());
+    }
+
     /** 按 UUID 在殖民地市民中查找市民数据（未找到返回 null）。 */
     private ICitizenData findCitizenByUUID(final UUID uuid)
     {
@@ -1654,6 +1725,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
      */
     private IAIState prepareForTrip()
     {
+        resetDepartStillWatch();
         // （玩家改动选择后，立即增删本行程要执行的订单）。
         resyncTripFromModule();
         // 新一轮备货（totalPrepareTicks 归零）时重置补给不足提示标记。
@@ -1812,24 +1884,40 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
 
         final IColony colony = job.getColony();
         final BlockPos target = currentTrade.trade().villagePos();
-
         // 不再使用以殖民地为圆心的 100 格圆形。
-        if (colony.isCoordInColony(world, target))
+        // 目标在殖民地内：不消失，走到工作方块旁完成交易。
+        // 目标在殖民地外：从当前位置朝目标方向走到边界的可站立点后消失。
+        final boolean inColony = colony.isCoordInColony(world, target);
+        final BlockPos navTarget = inColony ? target : borderPointTowards(target);
+        final boolean arrived = walkToUnSafePos(navTarget);
+        if (!arrived)
         {
-            // 目标在殖民地内：不消失，走到工作方块旁完成交易。
-            if (!walkToUnSafePos(target))
+            final boolean stallHandled = handleDepartStall(navTarget);
+            if (!navTarget.equals(departTargetWatch) || departTargetStartedAt < 0L)
             {
-                return CaravanState.DEPART;
+                departTargetWatch = navTarget;
+                departTargetStartedAt = world.getGameTime();
             }
-        tradeWait = 0;
-        return CaravanState.TRADE;
+            if (!stallHandled
+                && world.getGameTime() - departTargetStartedAt >= DEPART_LOST_TIMEOUT_TICKS)
+            {
+                return abortLostTrip(navTarget);
+            }
         }
-
-        // 目标在殖民地外：从当前位置朝目标方向走到边界的可站立点。
-        final BlockPos border = borderPointTowards(target);
-        if (!walkToUnSafePos(border))
+        else
+        {
+            departTargetWatch = null;
+            departTargetStartedAt = -1L;
+            resetDepartStillWatch();
+        }
+        if (!arrived)
         {
             return CaravanState.DEPART;
+        }
+        if (inColony)
+        {
+            tradeWait = 0;
+            return CaravanState.TRADE;
         }
         vanish();
         return CaravanState.AWAY;
@@ -2302,12 +2390,12 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
      */
     private IAIState tradeAtWorkstation()
     {
+        resetDepartStillWatch();
         job.setDisplayPhase(JobCaravanLeader.AwayPhase.TRADING);
         if (currentTrade == null)
         {
             return CaravanState.DEPART;
         }
-
         tradeWait += STATE_TICK;
         if (tradeWait < tradeDelayTicks())
         {
@@ -2746,6 +2834,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
      */
     private IAIState stayAway()
     {
+        resetDepartStillWatch();
         updateLeaderStatus(CaravanStatus.TRADING);
         // 丢失后商队领袖会被 minecolonies 睡眠机制在夜间接管（job AI 暂停，
         // 导致夜间不扎营、清晨才补 CAMP）。穿越殖民地（步行现身）期间除外。
@@ -2839,6 +2928,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
      */
     private IAIState walkThroughColony()
     {
+        resetDepartStillWatch();
         final BlockPos entry = job.getAwayColonyEntry();
         final BlockPos entrySurface = entry != null ? standableSurfaceAt(entry.getX(), entry.getZ()) : null;
         final BlockPos appear = entrySurface != null ? entrySurface
@@ -3058,6 +3148,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
      */
     private IAIState returnFromTrip()
     {
+        resetDepartStillWatch();
         updateLeaderStatus(CaravanStatus.TRADING);
         if (revealDelayTicks > 0)
         {
@@ -3074,7 +3165,8 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             waitForGuardsIdle();
             return CaravanState.RETURN;
         }
-        if (!walkToBuilding())
+        final boolean arrived = walkToBuilding();
+        if (!arrived)
         {
             return CaravanState.RETURN;
         }
@@ -3091,7 +3183,10 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         // （参考快递员在仓库卸货：逐槽转移，放不下的保留原处），
         dumpAllCaravanInventoriesIntoHut();
         final int sickCount = settleNightIllness();
-        sendTripSummary(sickCount);
+        if (!lostTripAbort)
+        {
+            sendTripSummary(sickCount);
+        }
         job.getResults().clear();
         final CaravanTradeModule tradeModule = building.getFirstModuleOccurance(CaravanTradeModule.class);
         // 商队保底计划仍待交付时，原生 Delivery followup 需要从商队小屋取走成果；
@@ -3106,6 +3201,8 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             return CaravanState.DEPART;
         }
         job.finishTrip();
+        resetDepartWatch();
+        lostTripAbort = false;
         final CaravanTradeModule finishModule = building.getFirstModuleOccurance(CaravanTradeModule.class);
         if (finishModule != null)
         {
@@ -3222,6 +3319,309 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             }
         }
         return true;
+    }
+
+    /**
+     * 1 游戏日寻路超时：取消当前行程未完成的交易任务（含关联的商队按需计划/原生请求），
+     * 发送迷失方向提示，并让商队回归驻地。
+     */
+    private IAIState abortLostTrip(final BlockPos target)
+    {
+        final long elapsed = departTargetStartedAt >= 0L ? world.getGameTime() - departTargetStartedAt : -1L;
+        CaravanMod.LOGGER.warn(
+            "Caravan: 商队在寻路前往 {} 的过程中迷失了方向（已尝试 {} 刻），取消交易任务并返回驻地",
+            target.toShortString(), elapsed);
+        notifyCaravanLost(target);
+        try
+        {
+            final Set<Integer> pendingOffers = new HashSet<>();
+            for (final TripTrade offer : job.getTrip())
+            {
+                if (offer.status() == TripStatus.PENDING)
+                {
+                    pendingOffers.add(offer.offerIndex());
+                    job.markTripStatus(offer, TripStatus.FAILED);
+                }
+            }
+            final CaravanTradeModule module = building.getFirstModuleOccurance(CaravanTradeModule.class);
+            if (module != null && !pendingOffers.isEmpty())
+            {
+                module.cancelTimedOutPlans(job.getColony().getRequestManager(), pendingOffers);
+            }
+        }
+        catch (final Throwable ex)
+        {
+            CaravanMod.LOGGER.warn("Caravan: 取消迷失交易任务失败", ex);
+        }
+        currentTrade = null;
+        worker.getNavigation().stop();
+        resetDepartWatch();
+        lostTripAbort = true;
+        return CaravanState.RETURN;
+    }
+
+    /** 迷失方向提示（灰色系统消息）：[商队名]在寻路前往<位置>的过程中迷失了方向，你可能需要一座更近的商队驻地。 */
+    private void notifyCaravanLost(final BlockPos target)
+    {
+        try
+        {
+            final Component message = Component.translatable(
+                    "com.caravan.chat.lost", caravanDisplayNameComponent(), target.toShortString())
+                .withStyle(ChatFormatting.GRAY);
+            for (final var player : world.players())
+            {
+                player.sendSystemMessage(message);
+            }
+        }
+        catch (final Throwable ignored)
+        {
+            // 提示失败不影响返回驻地。
+        }
+    }
+
+    /** 新行程开始/结束或回到驻地时，清空当前寻路目标计时与停留检测状态。 */
+    private void resetDepartWatch()
+    {
+        departTargetWatch = null;
+        departTargetStartedAt = -1L;
+        resetDepartStillWatch();
+    }
+
+    private void resetDepartStillWatch()
+    {
+        departStillPos = null;
+        departStillTarget = null;
+        departStillSince = 0L;
+        departStillRepathed = false;
+    }
+
+    /**
+     * 去程原地停留处理：停留超过 3 秒先从当前位置重寻路；重寻路后目标不变
+     * 再次停留超过 3 秒，则沿当前位置→目的地连线传送整个商队到 4-16 格内
+     * 最近的合法可站立位置，并发出卡死提示。
+     *
+     * @return 本刻是否已经执行（或正处于）停留处理；为 true 时暂缓本刻的迷失超时判定。
+     */
+    private boolean handleDepartStall(final BlockPos navTarget)
+    {
+        try
+        {
+            final BlockPos current = worker.blockPosition();
+            final long now = world.getGameTime();
+            if (departStillSince == 0L || !navTarget.equals(departStillTarget)
+                || !current.equals(departStillPos))
+            {
+                departStillPos = current;
+                departStillTarget = navTarget;
+                departStillSince = now;
+                departStillRepathed = false;
+                return false;
+            }
+            if (now - departStillSince < DEPART_STILL_TICKS)
+            {
+                return departStillRepathed;
+            }
+            if (!departStillRepathed)
+            {
+                forceRepathTo(navTarget);
+                departStillRepathed = true;
+                departStillSince = now;
+                return true;
+            }
+            final BlockPos destination = findTeleportSpotAlongLine(current, navTarget, 4, 16);
+            if (destination != null)
+            {
+                teleportCaravanTo(destination);
+                notifyCaravanStuck(current);
+                departStillPos = destination;
+                departStillRepathed = false;
+                departStillSince = now;
+                forceRepathTo(navTarget);
+                return true;
+            }
+            departStillSince = now;
+            return false;
+        }
+        catch (final Throwable ignored)
+        {
+            return false;
+        }
+    }
+
+    /** 强制停止并重新发起一次到目标的寻路。 */
+    private void forceRepathTo(final BlockPos target)
+    {
+        try
+        {
+            final var navigation = worker.getNavigation();
+            navigation.stop();
+            if (navigation instanceof com.minecolonies.core.entity.pathfinding.navigation.MinecoloniesAdvancedPathNavigate nav)
+            {
+                nav.walkTo(target, 1.0D);
+            }
+            else
+            {
+                walkToUnSafePos(target);
+            }
+        }
+        catch (final Throwable ignored)
+        {
+            // 寻路失败时继续由后续刻重试。
+        }
+    }
+
+    /** 传送整个商队（领袖 + 所有商队成员）到指定脚部位置。 */
+    private void teleportCaravanTo(final BlockPos pos)
+    {
+        try
+        {
+            worker.teleportTo(pos.getX() + 0.5D, pos.getY(), pos.getZ() + 0.5D);
+            worker.getNavigation().stop();
+            syncMembersTo(pos, false);
+        }
+        catch (final Throwable ignored)
+        {
+            // 传送失败不打断流程。
+        }
+    }
+
+    /** 卡死提示（灰色系统消息）：[商队名]于<位置>处卡死，你可能需要重新规划道路。 */
+    private void notifyCaravanStuck(final BlockPos stuckPos)
+    {
+        try
+        {
+            final Component message = Component.translatable(
+                    "com.caravan.chat.stuck", caravanDisplayNameComponent(), stuckPos.toShortString())
+                .withStyle(ChatFormatting.GRAY);
+            for (final var player : world.players())
+            {
+                player.sendSystemMessage(message);
+            }
+        }
+        catch (final Throwable ignored)
+        {
+            // 提示失败不影响寻路处理。
+        }
+    }
+
+    /**
+     * 沿当前位置→目的地的水平连线，从近到远在 4-16 格内寻找最近的合法可站立位置。
+     * 连线上没有合法列时，再在连线两侧最多 2 格内寻找。
+     */
+    private BlockPos findTeleportSpotAlongLine(
+        final BlockPos from, final BlockPos to, final int minDistance, final int maxDistance)
+    {
+        try
+        {
+            final double dx = to.getX() - from.getX();
+            final double dz = to.getZ() - from.getZ();
+            final double length = Math.sqrt(dx * dx + dz * dz);
+            if (length < minDistance)
+            {
+                return null;
+            }
+            final double nx = dx / length;
+            final double nz = dz / length;
+            final int limit = (int) Math.min(maxDistance, Math.floor(length));
+            for (int distance = minDistance; distance <= limit; distance++)
+            {
+                final int x = (int) Math.round(from.getX() + nx * distance);
+                final int z = (int) Math.round(from.getZ() + nz * distance);
+                final BlockPos spot = findLegalStandingAt(x, z, from.getY());
+                if (spot != null && isValidTeleportDistance(from, spot, minDistance, maxDistance))
+                {
+                    return spot;
+                }
+            }
+            for (int distance = minDistance; distance <= limit; distance++)
+            {
+                final double cx = from.getX() + nx * distance;
+                final double cz = from.getZ() + nz * distance;
+                for (int lateral = 1; lateral <= 2; lateral++)
+                {
+                    for (int sign = -1; sign <= 1; sign += 2)
+                    {
+                        final int x = (int) Math.round(cx - nz * lateral * sign);
+                        final int z = (int) Math.round(cz + nx * lateral * sign);
+                        final BlockPos spot = findLegalStandingAt(x, z, from.getY());
+                        if (spot != null && isValidTeleportDistance(from, spot, minDistance, maxDistance))
+                        {
+                            return spot;
+                        }
+                    }
+                }
+            }
+        }
+        catch (final Throwable ignored)
+        {
+            // 找不到位置时由旧回退逻辑处理。
+        }
+        return null;
+    }
+
+    private static boolean isValidTeleportDistance(
+        final BlockPos from, final BlockPos spot, final int minDistance, final int maxDistance)
+    {
+        final double distSq = from.distSqr(spot);
+        return distSq >= (double) minDistance * minDistance && distSq <= (double) maxDistance * maxDistance;
+    }
+
+    /**
+     * 在 (x,z) 列上寻找合法脚部位置：优先当前高度附近 ±4 格，其次该列高度图顶面
+     * （要求与当前高度差不超过 8 格）。
+     */
+    private BlockPos findLegalStandingAt(final int x, final int z, final int preferredY)
+    {
+        for (int dy = 0; dy <= 4; dy++)
+        {
+            if (isLegalStandingPos(x, preferredY + dy, z))
+            {
+                return new BlockPos(x, preferredY + dy, z);
+            }
+            if (dy > 0 && isLegalStandingPos(x, preferredY - dy, z))
+            {
+                return new BlockPos(x, preferredY - dy, z);
+            }
+        }
+        final BlockPos surface = standableSurfaceAt(x, z);
+        if (surface != null && Math.abs(surface.getY() - preferredY) <= 8)
+        {
+            return surface;
+        }
+        return null;
+    }
+
+    /** 脚部及头部无碰撞、非流体、下方有坚固支撑，且脚部/头部不是火焰。 */
+    private boolean isLegalStandingPos(final int x, final int y, final int z)
+    {
+        if (y <= world.getMinBuildHeight() + 1 || y >= world.getMaxBuildHeight() - 1)
+        {
+            return false;
+        }
+        final BlockPos feet = new BlockPos(x, y, z);
+        final BlockPos head = feet.above();
+        final BlockPos below = feet.below();
+        final BlockState belowState = world.getBlockState(below);
+        final BlockState feetState = world.getBlockState(feet);
+        final BlockState headState = world.getBlockState(head);
+        if (belowState.isAir() || !belowState.isFaceSturdy(world, below, Direction.UP))
+        {
+            return false;
+        }
+        if (!belowState.getFluidState().isEmpty()
+            || !feetState.getFluidState().isEmpty()
+            || !headState.getFluidState().isEmpty())
+        {
+            return false;
+        }
+        if (!feetState.getCollisionShape(world, feet).isEmpty()
+            || !headState.getCollisionShape(world, head).isEmpty())
+        {
+            return false;
+        }
+        return !feetState.is(Blocks.FIRE) && !feetState.is(Blocks.SOUL_FIRE)
+            && !feetState.is(Blocks.MAGMA_BLOCK) && !headState.is(Blocks.FIRE)
+            && !headState.is(Blocks.SOUL_FIRE);
     }
 
     /**
