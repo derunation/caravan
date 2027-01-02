@@ -132,6 +132,7 @@
   "com.caravan.chat.completed": "[Caravan] The request from %s (%s x%s) has been completed.",
   "com.caravan.chat.supply_shortage": "Your caravan cannot depart due to missing supplies (%s tents, %s torches, %s food). You can reduce the supplies your caravan carries in the settings (but a long journey without supplies will have negative effects), or gather supplies for them.",
   "com.caravan.chat.stuck": "%s got stuck at %s. You may need to replan the roads.",
+  "com.caravan.chat.lost": "%s got lost while heading to %s. You may need a closer Caravan Post.",
   "com.caravan.name.numbered": "Caravan %s",
   "com.caravan.trip_summary": "[%1$s] Back in the colony. Sold %2$s items, received %3$s items",
   "com.caravan.trip_summary.consumed_prefix": ", consumed ",

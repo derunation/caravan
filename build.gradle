@@ -3,7 +3,7 @@ plugins {
     id 'net.neoforged.moddev' version '1.0.23'
 }
 
-version = '1.0.9-probe4'
+version = '1.0.9-probe5'
 group = 'com.example'
 
 base {

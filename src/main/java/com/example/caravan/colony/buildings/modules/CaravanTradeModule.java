@@ -1773,6 +1773,60 @@ public class CaravanTradeModule extends AbstractBuildingModule
     }
 
     /**
+     * 1 游戏日寻路超时：取消与本次未完成交易相关的商队按需计划。
+     * 将对应的原生主请求与交易订单子请求置为 CANCELLED，由 MineColonies 正常清理请求链；
+     * 这样这些交易任务不会在商队回到驻地后立刻被重新执行。
+     */
+    public void cancelTimedOutPlans(final IRequestManager manager, final java.util.Set<Integer> pendingOfferIndices)
+    {
+        if (manager == null || pendingOfferIndices == null || pendingOfferIndices.isEmpty())
+        {
+            return;
+        }
+        for (final Map.Entry<IToken<?>, CaravanRequestPlan> entry : new ArrayList<>(plans.entrySet()))
+        {
+            final IToken<?> token = entry.getKey();
+            final CaravanRequestPlan plan = entry.getValue();
+            boolean affected = false;
+            for (final int offerIndex : plan.tradeIndices)
+            {
+                if (pendingOfferIndices.contains(offerIndex))
+                {
+                    affected = true;
+                    break;
+                }
+            }
+            if (!affected)
+            {
+                continue;
+            }
+            try
+            {
+                final IRequest<?> main = manager.getRequestForToken(token);
+                if (main != null && isRequestOpen(main.getState()))
+                {
+                    manager.updateRequestState(token, RequestState.CANCELLED);
+                }
+                for (final IToken<?> taskToken : plan.tradeTasks)
+                {
+                    final IRequest<?> task = manager.getRequestForToken(taskToken);
+                    if (task != null && isRequestOpen(task.getState()))
+                    {
+                        manager.updateRequestState(taskToken, RequestState.CANCELLED);
+                    }
+                }
+            }
+            catch (final Exception ex)
+            {
+                com.example.caravan.CaravanMod.LOGGER.warn(
+                    "Caravan: 取消迷失交易的商队计划 {} 失败", String.valueOf(token), ex);
+            }
+            plans.remove(token);
+            markDirty();
+        }
+    }
+
+    /**
      * 商队 resolver 的 native getFollowupRequestForCompletion：创建从商队小屋到请求原 requester
      * 的标准 Delivery 请求。由 RequestHandler.onRequestResolved 自动把它们挂成该请求的子请求，
      * 之后 Delivery 完成 → 父请求无 children → 原生自动 COMPLETED。

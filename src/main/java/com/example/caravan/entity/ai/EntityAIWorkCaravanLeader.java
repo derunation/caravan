@@ -188,22 +188,14 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     private int probeReturnHeartbeat;
     private int probeReturnBestDistSq;
     private int probeReturnNoProgressTicks;
-    // ---- 去程不可达检测与回退（防止目标在封闭房屋/门被堵时无限重试寻路） ----
-    /** 最优距离连续这么多刻没有改善，判定目标不可达。 */
-    private static final int DEPART_STUCK_TIMEOUT_TICKS = 600;
-    /** 寻路已结束且未到达目标的累计刻数达到该值，判定目标不可达。 */
-    private static final int DEPART_NAV_FAIL_TIMEOUT_TICKS = 100;
-    /** 目标在殖民地外时，最多实际步行这么多刻去边界点；超时后直接进入模拟行程（避免横穿殖民地时被建筑/围栏长期卡住）。 */
-    private static final int DEPART_BORDER_MAX_WALK_TICKS = 600;
-    private static final int DEPART_BORDER_NO_PROGRESS_TICKS = 300;
-    private static final int DEPART_BORDER_NAV_FAIL_TICKS = 60;
-    /** 本次行程里已经判定不可达的导航目标：后续同目标副本直接按就地/消失模拟处理。 */
-    private final Set<BlockPos> unreachableTargets = new HashSet<>();
-    private BlockPos departWatchTarget;
-    private int departWatchBestDistSq;
-    private int departWatchNoProgressTicks;
-    private int departWatchNavFailTicks;
-    private int departWatchTotalTicks;
+    // ---- 去程迷失保底：1 游戏日（20 分钟 = 24000 游戏刻）未到达寻路目标则取消交易并返回驻地 ----
+    /** 1 游戏日 = 20 分钟 = 24000 游戏刻。 */
+    private static final long DEPART_LOST_TIMEOUT_TICKS = 24000L;
+    /** 当前正在前往的寻路目标及其开始计时的游戏刻；目标变化/到达/新行程时重置。 */
+    private BlockPos departTargetWatch;
+    private long departTargetStartedAt = -1L;
+    /** 本次行程因迷失被取消：回程不再发送正常回归摘要。 */
+    private boolean lostTripAbort;
     // ---- 去程原地停留处理：3 秒重寻路；再次 3 秒沿线传送整个商队 ----
     private static final int DEPART_STILL_TICKS = 60;
     private BlockPos departStillPos;
@@ -408,6 +400,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             return;
         }
         resetDepartWatch();
+        lostTripAbort = false;
 
         final List<Integer> tradeIndices = module.getCurrentTradeIndices();
         if (tradeIndices.isEmpty())
@@ -1904,67 +1897,28 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         // 目标在殖民地外：从当前位置朝目标方向走到边界的可站立点后消失。
         final boolean inColony = colony.isCoordInColony(world, target);
         final BlockPos navTarget = inColony ? target : borderPointTowards(target);
-        final boolean knownUnreachable = unreachableTargets.contains(navTarget);
-        boolean arrived = knownUnreachable || walkToUnSafePos(navTarget);
-        boolean remoteFallback = knownUnreachable;
+        final boolean arrived = walkToUnSafePos(navTarget);
         if (!arrived)
         {
             final boolean stallHandled = handleDepartStall(navTarget);
-            final int distSq = (int) Math.min(Integer.MAX_VALUE, worker.blockPosition().distSqr(navTarget));
-            if (!navTarget.equals(departWatchTarget))
+            if (!navTarget.equals(departTargetWatch) || departTargetStartedAt < 0L)
             {
-                departWatchTarget = navTarget;
-                departWatchBestDistSq = distSq;
-                departWatchNoProgressTicks = 0;
-                departWatchNavFailTicks = 0;
-                departWatchTotalTicks = 0;
+                departTargetWatch = navTarget;
+                departTargetStartedAt = world.getGameTime();
             }
-            else if (distSq < departWatchBestDistSq)
-            {
-                departWatchBestDistSq = distSq;
-                departWatchNoProgressTicks = 0;
-                departWatchNavFailTicks = 0;
-            }
-            else
-            {
-                departWatchNoProgressTicks += STATE_TICK;
-            }
-            if (navDoneWithoutDestination())
-            {
-                departWatchNavFailTicks += STATE_TICK;
-            }
-            departWatchTotalTicks += STATE_TICK;
-            final int noProgressLimit = inColony ? DEPART_STUCK_TIMEOUT_TICKS : DEPART_BORDER_NO_PROGRESS_TICKS;
-            final int navFailLimit = inColony ? DEPART_NAV_FAIL_TIMEOUT_TICKS : DEPART_BORDER_NAV_FAIL_TICKS;
-            final boolean borderWalkTooLong = !inColony && departWatchTotalTicks >= DEPART_BORDER_MAX_WALK_TICKS;
             if (!stallHandled
-                && (departWatchNoProgressTicks >= noProgressLimit
-                    || departWatchNavFailTicks >= navFailLimit
-                    || borderWalkTooLong))
+                && world.getGameTime() - departTargetStartedAt >= DEPART_LOST_TIMEOUT_TICKS)
             {
-                unreachableTargets.add(navTarget);
-                remoteFallback = true;
-                arrived = true;
-                CaravanMod.LOGGER.warn(
-                    "Caravan: 目标 {} 判定不可达（距离约 {} 格，{} 刻无进展，寻路失败累计 {} 刻，本段步行 {} 刻），本趟行程改为{}",
-                    navTarget.toShortString(), Math.round(Math.sqrt(distSq)),
-                    departWatchNoProgressTicks, departWatchNavFailTicks, departWatchTotalTicks,
-                    inColony ? "就地模拟交易" : "就地进入模拟行程");
-                departWatchTarget = null;
-                departWatchNoProgressTicks = 0;
-                departWatchNavFailTicks = 0;
-                departWatchTotalTicks = 0;
+                return abortLostTrip(navTarget);
             }
         }
         else
         {
-            departWatchTarget = null;
-            departWatchNoProgressTicks = 0;
-            departWatchNavFailTicks = 0;
-            departWatchTotalTicks = 0;
+            departTargetWatch = null;
+            departTargetStartedAt = -1L;
+            resetDepartStillWatch();
         }
-        probeDepartTick(navTarget, target,
-            (inColony ? "IN_COLONY" : "BORDER") + (remoteFallback ? "_REMOTE" : ""), arrived);
+        probeDepartTick(navTarget, target, inColony ? "IN_COLONY" : "BORDER", arrived);
         if (!arrived)
         {
             return CaravanState.DEPART;
@@ -3266,7 +3220,10 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         // （参考快递员在仓库卸货：逐槽转移，放不下的保留原处），
         dumpAllCaravanInventoriesIntoHut();
         final int sickCount = settleNightIllness();
-        sendTripSummary(sickCount);
+        if (!lostTripAbort)
+        {
+            sendTripSummary(sickCount);
+        }
         job.getResults().clear();
         final CaravanTradeModule tradeModule = building.getFirstModuleOccurance(CaravanTradeModule.class);
         // 商队保底计划仍待交付时，原生 Delivery followup 需要从商队小屋取走成果；
@@ -3282,6 +3239,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         }
         job.finishTrip();
         resetDepartWatch();
+        lostTripAbort = false;
         final CaravanTradeModule finishModule = building.getFirstModuleOccurance(CaravanTradeModule.class);
         if (finishModule != null)
         {
@@ -3400,38 +3358,69 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         return true;
     }
 
-    /** 寻路任务已结束且路径未到达目标（不可达/只找到部分路径）。 */
-    private boolean navDoneWithoutDestination()
+    /**
+     * 1 游戏日寻路超时：取消当前行程未完成的交易任务（含关联的商队按需计划/原生请求），
+     * 发送迷失方向提示，并让商队回归驻地。
+     */
+    private IAIState abortLostTrip(final BlockPos target)
+    {
+        final long elapsed = departTargetStartedAt >= 0L ? world.getGameTime() - departTargetStartedAt : -1L;
+        CaravanMod.LOGGER.warn(
+            "Caravan: 商队在寻路前往 {} 的过程中迷失了方向（已尝试 {} 刻），取消交易任务并返回驻地",
+            target.toShortString(), elapsed);
+        notifyCaravanLost(target);
+        try
+        {
+            final Set<Integer> pendingOffers = new HashSet<>();
+            for (final TripTrade offer : job.getTrip())
+            {
+                if (offer.status() == TripStatus.PENDING)
+                {
+                    pendingOffers.add(offer.offerIndex());
+                    job.markTripStatus(offer, TripStatus.FAILED);
+                }
+            }
+            final CaravanTradeModule module = building.getFirstModuleOccurance(CaravanTradeModule.class);
+            if (module != null && !pendingOffers.isEmpty())
+            {
+                module.cancelTimedOutPlans(job.getColony().getRequestManager(), pendingOffers);
+            }
+        }
+        catch (final Throwable ex)
+        {
+            CaravanMod.LOGGER.warn("Caravan: 取消迷失交易任务失败", ex);
+        }
+        currentTrade = null;
+        worker.getNavigation().stop();
+        resetDepartWatch();
+        lostTripAbort = true;
+        return CaravanState.RETURN;
+    }
+
+    /** 迷失方向提示（灰色系统消息）：[商队名]在寻路前往<位置>的过程中迷失了方向，你可能需要一座更近的商队驻地。 */
+    private void notifyCaravanLost(final BlockPos target)
     {
         try
         {
-            final var navigation = worker.getNavigation();
-            if (!(navigation instanceof com.minecolonies.core.entity.pathfinding.navigation.MinecoloniesAdvancedPathNavigate nav))
+            final Component message = Component.translatable(
+                    "com.caravan.chat.lost", caravanDisplayNameComponent(), target.toShortString())
+                .withStyle(ChatFormatting.GRAY);
+            for (final var player : world.players())
             {
-                return false;
+                player.sendSystemMessage(message);
             }
-            final var result = nav.getPathResult();
-            if (result == null)
-            {
-                return false;
-            }
-            return nav.isDone() && result.hasPath() && !result.isPathReachingDestination();
         }
         catch (final Throwable ignored)
         {
-            return false;
+            // 提示失败不影响返回驻地。
         }
     }
 
-    /** 新行程开始/结束或回到小屋时，清空本次行程的不可达目标缓存。 */
+    /** 新行程开始/结束或回到驻地时，清空当前寻路目标计时与停留检测状态。 */
     private void resetDepartWatch()
     {
-        unreachableTargets.clear();
-        departWatchTarget = null;
-        departWatchBestDistSq = 0;
-        departWatchNoProgressTicks = 0;
-        departWatchNavFailTicks = 0;
-        departWatchTotalTicks = 0;
+        departTargetWatch = null;
+        departTargetStartedAt = -1L;
         resetDepartStillWatch();
     }
 
@@ -3448,7 +3437,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
      * 再次停留超过 3 秒，则沿当前位置→目的地连线传送整个商队到 4-16 格内
      * 最近的合法可站立位置，并发出卡死提示。
      *
-     * @return 本刻是否已经执行（或正处于）停留处理，避免旧的长时超时回退抢先触发。
+     * @return 本刻是否已经执行（或正处于）停留处理；为 true 时暂缓本刻的迷失超时判定。
      */
     private boolean handleDepartStall(final BlockPos navTarget)
     {
