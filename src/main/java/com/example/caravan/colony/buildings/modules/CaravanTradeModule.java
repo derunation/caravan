@@ -37,6 +37,7 @@ import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.ChatFormatting;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
@@ -1145,10 +1146,10 @@ public class CaravanTradeModule extends AbstractBuildingModule
             final Level world = getBuilding().getColony().getWorld();
             if (world instanceof ServerLevel serverLevel)
             {
-                for (final ServerPlayer player : serverLevel.players())
-                {
-                    player.displayClientMessage(component, false);
-                }
+            for (final ServerPlayer player : serverLevel.players())
+            {
+                    player.displayClientMessage(component.copy().withStyle(ChatFormatting.GRAY), false);
+            }
             }
         }
         catch (final Exception ignored)

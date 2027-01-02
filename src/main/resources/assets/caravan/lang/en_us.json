@@ -131,7 +131,16 @@
   "com.caravan.chat.prepared": "[Caravan] The request from %s (%s x%s) will be traded on the next departure.",
   "com.caravan.chat.completed": "[Caravan] The request from %s (%s x%s) has been completed.",
   "com.caravan.chat.supply_shortage": "Your caravan cannot depart due to missing supplies (%s tents, %s torches, %s food). You can reduce the supplies your caravan carries in the settings (but a long journey without supplies will have negative effects), or gather supplies for them.",
-  "com.caravan.trip_summary": "[Caravan %s] Back in the colony. Sold %s items, received %s items, used %s torches, %s food, %s tents; %s villager(s) fell ill from camping without a tent; %s villager(s) are hungry.",
+  "com.caravan.chat.stuck": "%s got stuck at %s. You may need to replan the roads.",
+  "com.caravan.name.numbered": "Caravan %s",
+  "com.caravan.trip_summary": "[%1$s] Back in the colony. Sold %2$s items, received %3$s items",
+  "com.caravan.trip_summary.consumed_prefix": ", consumed ",
+  "com.caravan.trip_summary.separator": ", ",
+  "com.caravan.trip_summary.torches": "%s torches",
+  "com.caravan.trip_summary.food": "%s food",
+  "com.caravan.trip_summary.tents": "%s tents",
+  "com.caravan.trip_summary.sick": ", %s villager(s) fell ill from camping without a tent",
+  "com.caravan.trip_summary.hungry": ", %s villager(s) are hungry",
   "com.arxyt.colonypathingedition.core.easycolony.colony.read_mind.state.NO_TARGET": "No Target",
   "com.arxyt.colonypathingedition.core.easycolony.colony.read_mind.state.ATTACKING": "Attacking"
 }

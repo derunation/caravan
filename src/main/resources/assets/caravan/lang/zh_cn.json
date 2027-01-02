@@ -131,7 +131,16 @@
   "com.caravan.chat.prepared": "【商队】来自%s的%s×%s请求将在下次出发时进行交易。",
   "com.caravan.chat.completed": "【商队】来自%s的%s×%s请求已完成。",
   "com.caravan.chat.supply_shortage": "你的商队由于缺少补给（%s帐篷，%s火把，%s食物）无法出发，你可以在设置页面减少商队携带的补给量（但缺乏补给的长途旅行会产生负面效果），也可以为他们筹措补给。",
-  "com.caravan.trip_summary": "【商队%s】回到殖民地，共售出 %s 件物品，获得 %s 件物品，消耗 %s 火把，%s 食物，%s 帐篷，%s 人因无帐篷野营而患病，%s 人处于饥饿状态",
+  "com.caravan.chat.stuck": "%s于%s处卡死，你可能需要重新规划道路。",
+  "com.caravan.name.numbered": "商队%s",
+  "com.caravan.trip_summary": "【%1$s】回到殖民地，共售出 %2$s 件物品，获得 %3$s 件物品",
+  "com.caravan.trip_summary.consumed_prefix": "，消耗 ",
+  "com.caravan.trip_summary.separator": "，",
+  "com.caravan.trip_summary.torches": "%s 火把",
+  "com.caravan.trip_summary.food": "%s 食物",
+  "com.caravan.trip_summary.tents": "%s 帐篷",
+  "com.caravan.trip_summary.sick": "，%s 人因无帐篷野营而患病",
+  "com.caravan.trip_summary.hungry": "，%s 人处于饥饿状态",
   "com.arxyt.colonypathingedition.core.easycolony.colony.read_mind.state.NO_TARGET": "无目标",
   "com.arxyt.colonypathingedition.core.easycolony.colony.read_mind.state.ATTACKING": "战斗中"
 }

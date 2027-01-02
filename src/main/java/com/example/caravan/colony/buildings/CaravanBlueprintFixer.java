@@ -7,6 +7,7 @@ import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.Tuple;
@@ -371,7 +372,7 @@ public final class CaravanBlueprintFixer
         {
             for (final Player player : colony.getMessagePlayerEntities())
             {
-                player.sendSystemMessage(message);
+                player.sendSystemMessage(message.copy().withStyle(ChatFormatting.GRAY));
             }
         }
         catch (final Throwable ignored)
