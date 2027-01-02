@@ -25,6 +25,8 @@ public class CaravanLogModuleView extends AbstractBuildingModuleView
     }
 
     private boolean hasLeader;
+    /** 该小屋商队领袖的市民 ID（多商队时用于定位各自领袖实体）。 */
+    private int leaderCitizenId = -1;
     private boolean away;
     private boolean resting;
     private JobCaravanLeader.CampStatus campStatus = JobCaravanLeader.CampStatus.TRAVEL;
@@ -64,6 +66,7 @@ public class CaravanLogModuleView extends AbstractBuildingModuleView
             awayRoute.clear();
             return;
         }
+        leaderCitizenId = buffer.readVarInt();
         away = buffer.readBoolean();
         resting = buffer.readBoolean();
         final int campOrdinal = buffer.readVarInt();
@@ -268,6 +271,12 @@ public class CaravanLogModuleView extends AbstractBuildingModuleView
     public BlockPos getLeaderPos()
     {
         return leaderPos;
+    }
+
+    /** 该小屋商队领袖的市民 ID；无领袖时为 -1。 */
+    public int getLeaderCitizenId()
+    {
+        return leaderCitizenId;
     }
 
     public boolean isWalkingThroughColony()

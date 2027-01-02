@@ -104,6 +104,7 @@ public class CaravanLogModule extends AbstractBuildingModule implements IPersist
         }
 
         buffer.writeBoolean(true);
+        buffer.writeVarInt(job.getCitizen().getId());
         buffer.writeBoolean(job.isAway());
         buffer.writeBoolean(job.isResting());
         buffer.writeVarInt(job.getCampStatus().ordinal());

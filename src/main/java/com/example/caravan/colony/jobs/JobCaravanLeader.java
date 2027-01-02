@@ -723,6 +723,15 @@ public class JobCaravanLeader extends AbstractJob<EntityAIWorkCaravanLeader, Job
         {
             return;
         }
+        final Level world = getColony().getWorld();
+        if (world != null && getColony().isCoordInColony(world, awayPos))
+        {
+            // 出发点已经在殖民地内（小屋、边界点或中途回退点）：这一段是从内向外走，
+            // 不存在“从外部进入殖民地”的穿越。否则会把出发点附近误认为入口 A，
+            // 导致 awayDistance <= entryRemaining 立即成立，触发 walkThroughColony
+            // （现身→回小屋→再出发）的短循环。
+            return;
+        }
         final ColonyCrossing crossing = findColonyCrossing(awayPos, to);
         if (crossing != null)
         {

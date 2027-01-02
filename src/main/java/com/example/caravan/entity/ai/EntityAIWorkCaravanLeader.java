@@ -191,12 +191,17 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     private static final int DEPART_STUCK_TIMEOUT_TICKS = 600;
     /** 寻路已结束且未到达目标的累计刻数达到该值，判定目标不可达。 */
     private static final int DEPART_NAV_FAIL_TIMEOUT_TICKS = 100;
+    /** 目标在殖民地外时，最多实际步行这么多刻去边界点；超时后直接进入模拟行程（避免横穿殖民地时被建筑/围栏长期卡住）。 */
+    private static final int DEPART_BORDER_MAX_WALK_TICKS = 600;
+    private static final int DEPART_BORDER_NO_PROGRESS_TICKS = 300;
+    private static final int DEPART_BORDER_NAV_FAIL_TICKS = 60;
     /** 本次行程里已经判定不可达的导航目标：后续同目标副本直接按就地/消失模拟处理。 */
     private final Set<BlockPos> unreachableTargets = new HashSet<>();
     private BlockPos departWatchTarget;
     private int departWatchBestDistSq;
     private int departWatchNoProgressTicks;
     private int departWatchNavFailTicks;
+    private int departWatchTotalTicks;
 
     public EntityAIWorkCaravanLeader(final JobCaravanLeader job)
     {
@@ -1848,6 +1853,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
                 departWatchBestDistSq = distSq;
                 departWatchNoProgressTicks = 0;
                 departWatchNavFailTicks = 0;
+                departWatchTotalTicks = 0;
             }
             else if (distSq < departWatchBestDistSq)
             {
@@ -1863,20 +1869,26 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             {
                 departWatchNavFailTicks += STATE_TICK;
             }
-            if (departWatchNoProgressTicks >= DEPART_STUCK_TIMEOUT_TICKS
-                || departWatchNavFailTicks >= DEPART_NAV_FAIL_TIMEOUT_TICKS)
+            departWatchTotalTicks += STATE_TICK;
+            final int noProgressLimit = inColony ? DEPART_STUCK_TIMEOUT_TICKS : DEPART_BORDER_NO_PROGRESS_TICKS;
+            final int navFailLimit = inColony ? DEPART_NAV_FAIL_TIMEOUT_TICKS : DEPART_BORDER_NAV_FAIL_TICKS;
+            final boolean borderWalkTooLong = !inColony && departWatchTotalTicks >= DEPART_BORDER_MAX_WALK_TICKS;
+            if (departWatchNoProgressTicks >= noProgressLimit
+                || departWatchNavFailTicks >= navFailLimit
+                || borderWalkTooLong)
             {
                 unreachableTargets.add(navTarget);
                 remoteFallback = true;
                 arrived = true;
                 CaravanMod.LOGGER.warn(
-                    "Caravan: 目标 {} 判定不可达（距离约 {} 格，{} 刻无进展，寻路失败累计 {} 刻），本趟行程改为{}",
+                    "Caravan: 目标 {} 判定不可达（距离约 {} 格，{} 刻无进展，寻路失败累计 {} 刻，本段步行 {} 刻），本趟行程改为{}",
                     navTarget.toShortString(), Math.round(Math.sqrt(distSq)),
-                    departWatchNoProgressTicks, departWatchNavFailTicks,
+                    departWatchNoProgressTicks, departWatchNavFailTicks, departWatchTotalTicks,
                     inColony ? "就地模拟交易" : "就地进入模拟行程");
                 departWatchTarget = null;
                 departWatchNoProgressTicks = 0;
                 departWatchNavFailTicks = 0;
+                departWatchTotalTicks = 0;
             }
         }
         else
@@ -1884,6 +1896,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             departWatchTarget = null;
             departWatchNoProgressTicks = 0;
             departWatchNavFailTicks = 0;
+            departWatchTotalTicks = 0;
         }
         probeDepartTick(navTarget, target,
             (inColony ? "IN_COLONY" : "BORDER") + (remoteFallback ? "_REMOTE" : ""), arrived);
@@ -3349,6 +3362,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         departWatchBestDistSq = 0;
         departWatchNoProgressTicks = 0;
         departWatchNavFailTicks = 0;
+        departWatchTotalTicks = 0;
     }
 
     /**
