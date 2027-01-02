@@ -186,6 +186,17 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
     private int probeReturnHeartbeat;
     private int probeReturnBestDistSq;
     private int probeReturnNoProgressTicks;
+    // ---- 去程不可达检测与回退（防止目标在封闭房屋/门被堵时无限重试寻路） ----
+    /** 最优距离连续这么多刻没有改善，判定目标不可达。 */
+    private static final int DEPART_STUCK_TIMEOUT_TICKS = 600;
+    /** 寻路已结束且未到达目标的累计刻数达到该值，判定目标不可达。 */
+    private static final int DEPART_NAV_FAIL_TIMEOUT_TICKS = 100;
+    /** 本次行程里已经判定不可达的导航目标：后续同目标副本直接按就地/消失模拟处理。 */
+    private final Set<BlockPos> unreachableTargets = new HashSet<>();
+    private BlockPos departWatchTarget;
+    private int departWatchBestDistSq;
+    private int departWatchNoProgressTicks;
+    private int departWatchNavFailTicks;
 
     public EntityAIWorkCaravanLeader(final JobCaravanLeader job)
     {
@@ -383,6 +394,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
         {
             return;
         }
+        resetDepartWatch();
 
         final List<Integer> tradeIndices = module.getCurrentTradeIndices();
         if (tradeIndices.isEmpty())
@@ -1819,28 +1831,70 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
 
         final IColony colony = job.getColony();
         final BlockPos target = currentTrade.trade().villagePos();
-
         // 不再使用以殖民地为圆心的 100 格圆形。
-        if (colony.isCoordInColony(world, target))
+        // 目标在殖民地内：不消失，走到工作方块旁完成交易。
+        // 目标在殖民地外：从当前位置朝目标方向走到边界的可站立点后消失。
+        final boolean inColony = colony.isCoordInColony(world, target);
+        final BlockPos navTarget = inColony ? target : borderPointTowards(target);
+        final boolean knownUnreachable = unreachableTargets.contains(navTarget);
+        boolean arrived = knownUnreachable || walkToUnSafePos(navTarget);
+        boolean remoteFallback = knownUnreachable;
+        if (!arrived)
         {
-            // 目标在殖民地内：不消失，走到工作方块旁完成交易。
-            final boolean arrived = walkToUnSafePos(target);
-            probeDepartTick(target, target, "IN_COLONY", arrived);
-            if (!arrived)
+            final int distSq = (int) Math.min(Integer.MAX_VALUE, worker.blockPosition().distSqr(navTarget));
+            if (!navTarget.equals(departWatchTarget))
             {
-                return CaravanState.DEPART;
+                departWatchTarget = navTarget;
+                departWatchBestDistSq = distSq;
+                departWatchNoProgressTicks = 0;
+                departWatchNavFailTicks = 0;
             }
-            tradeWait = 0;
-            return CaravanState.TRADE;
+            else if (distSq < departWatchBestDistSq)
+            {
+                departWatchBestDistSq = distSq;
+                departWatchNoProgressTicks = 0;
+                departWatchNavFailTicks = 0;
+            }
+            else
+            {
+                departWatchNoProgressTicks += STATE_TICK;
+            }
+            if (navDoneWithoutDestination())
+            {
+                departWatchNavFailTicks += STATE_TICK;
+            }
+            if (departWatchNoProgressTicks >= DEPART_STUCK_TIMEOUT_TICKS
+                || departWatchNavFailTicks >= DEPART_NAV_FAIL_TIMEOUT_TICKS)
+            {
+                unreachableTargets.add(navTarget);
+                remoteFallback = true;
+                arrived = true;
+                CaravanMod.LOGGER.warn(
+                    "Caravan: 目标 {} 判定不可达（距离约 {} 格，{} 刻无进展，寻路失败累计 {} 刻），本趟行程改为{}",
+                    navTarget.toShortString(), Math.round(Math.sqrt(distSq)),
+                    departWatchNoProgressTicks, departWatchNavFailTicks,
+                    inColony ? "就地模拟交易" : "就地进入模拟行程");
+                departWatchTarget = null;
+                departWatchNoProgressTicks = 0;
+                departWatchNavFailTicks = 0;
+            }
         }
-
-        // 目标在殖民地外：从当前位置朝目标方向走到边界的可站立点。
-        final BlockPos border = borderPointTowards(target);
-        final boolean arrived = walkToUnSafePos(border);
-        probeDepartTick(border, target, "BORDER", arrived);
+        else
+        {
+            departWatchTarget = null;
+            departWatchNoProgressTicks = 0;
+            departWatchNavFailTicks = 0;
+        }
+        probeDepartTick(navTarget, target,
+            (inColony ? "IN_COLONY" : "BORDER") + (remoteFallback ? "_REMOTE" : ""), arrived);
         if (!arrived)
         {
             return CaravanState.DEPART;
+        }
+        if (inColony)
+        {
+            tradeWait = 0;
+            return CaravanState.TRADE;
         }
         vanish();
         return CaravanState.AWAY;
@@ -3145,6 +3199,7 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             return CaravanState.DEPART;
         }
         job.finishTrip();
+        resetDepartWatch();
         final CaravanTradeModule finishModule = building.getFirstModuleOccurance(CaravanTradeModule.class);
         if (finishModule != null)
         {
@@ -3261,6 +3316,39 @@ public class EntityAIWorkCaravanLeader extends AbstractEntityAIBasic<JobCaravanL
             }
         }
         return true;
+    }
+
+    /** 寻路任务已结束且路径未到达目标（不可达/只找到部分路径）。 */
+    private boolean navDoneWithoutDestination()
+    {
+        try
+        {
+            final var navigation = worker.getNavigation();
+            if (!(navigation instanceof com.minecolonies.core.entity.pathfinding.navigation.MinecoloniesAdvancedPathNavigate nav))
+            {
+                return false;
+            }
+            final var result = nav.getPathResult();
+            if (result == null)
+            {
+                return false;
+            }
+            return nav.isDone() && result.hasPath() && !result.isPathReachingDestination();
+        }
+        catch (final Throwable ignored)
+        {
+            return false;
+        }
+    }
+
+    /** 新行程开始/结束或回到小屋时，清空本次行程的不可达目标缓存。 */
+    private void resetDepartWatch()
+    {
+        unreachableTargets.clear();
+        departWatchTarget = null;
+        departWatchBestDistSq = 0;
+        departWatchNoProgressTicks = 0;
+        departWatchNavFailTicks = 0;
     }
 
     /**

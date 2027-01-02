@@ -104,6 +104,7 @@ public final class CaravanDioramaPlugin implements DioramaAddon
         try
         {
             final CaravanLogModuleView log = findCaravanLogModule(mc);
+            probeDiorama(log, "lookup");
             if (log == null || !log.hasLeader())
             {
                 clearLayer();
@@ -164,6 +165,7 @@ public final class CaravanDioramaPlugin implements DioramaAddon
             if (target != null && target.isOpen())
             {
                 target.replace(LayerContent.builder().add(marker).build());
+                probeDiorama(log, "replace");
             }
         }
         catch (final Throwable ex)
@@ -185,7 +187,40 @@ public final class CaravanDioramaPlugin implements DioramaAddon
             return null;
         }
         layer = api.openLayer(LAYER_NAME);
+        CaravanMod.LOGGER.info(
+            "CaravanProbe: diorama openLayer name={} open={}",
+            LAYER_NAME, layer != null && layer.isOpen());
         return layer;
+    }
+
+    /**
+     * 1.0.9-probe：每 100 刻记录一次地图联动状态，便于确认视图选择、位置与图层状态。
+     */
+    private static void probeDiorama(final CaravanLogModuleView log, final String phase)
+    {
+        try
+        {
+            final Minecraft mc = Minecraft.getInstance();
+            if (mc.level == null || mc.level.getGameTime() % 100L != 0L)
+            {
+                return;
+            }
+            CaravanMod.LOGGER.info(
+                "CaravanProbe: diorama phase={} view={} leader={} away={} trading={} status={} pos={} layerOpen={} world={}",
+                phase,
+                log == null ? "none" : log.getBuildingView().getID().toShortString(),
+                log != null && log.hasLeader(),
+                log != null && log.isAway(),
+                log != null && log.getStatus() == JobCaravanLeader.CaravanStatus.TRADING,
+                log != null ? log.getStatus() : "-",
+                log != null && log.getLeaderPos() != null ? log.getLeaderPos().toShortString() : "-",
+                layer != null && layer.isOpen(),
+                api != null && api.world().isPresent());
+        }
+        catch (final Throwable ignored)
+        {
+            // 探针不能影响地图联动。
+        }
     }
 
     /** 清空图层内容（保留图层句柄，避免频繁开关）。 */
@@ -275,18 +310,34 @@ public final class CaravanDioramaPlugin implements DioramaAddon
     {
         try
         {
+            CaravanLogModuleView first = null;
+            CaravanLogModuleView idleLeader = null;
             for (final IColonyView colony : IColonyManager.getInstance().getColonyViews(mc.level))
             {
                 for (final IBuildingView building : colony.getClientBuildingManager().getBuildings().values())
                 {
-                    final List<CaravanLogModuleView> logs =
-                        building.getModuleViews(CaravanLogModuleView.class);
-                    if (!logs.isEmpty())
+                    for (final CaravanLogModuleView log : building.getModuleViews(CaravanLogModuleView.class))
                     {
-                        return logs.get(0);
+                        if (first == null)
+                        {
+                            first = log;
+                        }
+                        if (log.hasLeader())
+                        {
+                            // 可能有多个商队小屋：优先显示有领袖且正在外出的那座，避免选中空小屋后清空图层。
+                            if (log.isAway() || log.getStatus() == JobCaravanLeader.CaravanStatus.TRADING)
+                            {
+                                return log;
+                            }
+                            if (idleLeader == null)
+                            {
+                                idleLeader = log;
+                            }
+                        }
                     }
                 }
             }
+            return idleLeader != null ? idleLeader : first;
         }
         catch (final Throwable ignored)
         {
